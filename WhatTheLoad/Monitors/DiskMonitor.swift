@@ -23,6 +23,17 @@ class DiskMonitor {
     private var previousIOSampleTime: Date?
     private let historyStore = HistoryStore.shared
 
+    // Volume reads (statfs) can block for seconds on slow, sleeping or network
+    // disks, so they run on this queue instead of the main thread. The list of
+    // mounted volumes is cached and only rebuilt when a volume mounts, unmounts
+    // or is renamed.
+    private let volumeQueue = DispatchQueue(label: "za.co.codecraftsolutions.WhatTheLoad.disk-volumes", qos: .utility)
+    @ObservationIgnored private var latestVolumes: [VolumeInfo] = []
+    @ObservationIgnored private var cachedVolumeURLs: [URL]?
+    @ObservationIgnored private var volumeListGeneration = 0
+    @ObservationIgnored private var isRefreshingVolumes = false
+    @ObservationIgnored private var volumeObservers: [NSObjectProtocol] = []
+
     private struct SpaceAnalysisResult {
         let cacheFolderSize: UInt64
         let cleanupCategories: [DiskCleanupCategoryStatus]
@@ -35,6 +46,7 @@ class DiskMonitor {
         timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             self?.update()
         }
+        observeVolumeChanges()
         update()
         refreshSpaceAnalysis()
     }
@@ -42,6 +54,10 @@ class DiskMonitor {
     func stop() {
         timer?.invalidate()
         timer = nil
+
+        let center = NSWorkspace.shared.notificationCenter
+        volumeObservers.forEach { center.removeObserver($0) }
+        volumeObservers.removeAll()
     }
 
     func refreshSpaceAnalysis() {
@@ -219,15 +235,95 @@ class DiskMonitor {
         if history.count > 120 {
             history.removeFirst()
         }
+
+        refreshVolumesInBackground()
     }
 
-    private func fetchMetrics() -> DiskMetrics? {
-        let sampleTime = Date()
-        let volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: [
-            .volumeNameKey,
-            .volumeTotalCapacityKey,
-            .volumeAvailableCapacityKey
-        ], options: [.skipHiddenVolumes])?.compactMap { url -> VolumeInfo? in
+    private func observeVolumeChanges() {
+        guard volumeObservers.isEmpty else { return }
+
+        let center = NSWorkspace.shared.notificationCenter
+        let names: [Notification.Name] = [
+            NSWorkspace.didMountNotification,
+            NSWorkspace.didUnmountNotification,
+            NSWorkspace.didRenameVolumeNotification
+        ]
+
+        volumeObservers = names.map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.invalidateVolumeList()
+            }
+        }
+    }
+
+    private func invalidateVolumeList() {
+        cachedVolumeURLs = nil
+        volumeListGeneration += 1
+        refreshVolumesInBackground()
+    }
+
+    /// Reads volume names and capacities off the main thread, then publishes
+    /// them on the main thread. Skips the tick if the previous read is still
+    /// running, so a stalled disk can never queue up work or freeze the UI.
+    private func refreshVolumesInBackground() {
+        guard !isRefreshingVolumes else { return }
+        isRefreshingVolumes = true
+
+        let knownURLs = cachedVolumeURLs
+        let generation = volumeListGeneration
+
+        volumeQueue.async { [weak self] in
+            guard let self else { return }
+            let urls = knownURLs ?? self.discoverLocalVolumeURLs()
+            let volumes = self.readVolumeInfo(for: urls)
+
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isRefreshingVolumes = false
+
+                // A mount or unmount during the read makes this result stale;
+                // the notification already asked for a fresh one.
+                guard generation == self.volumeListGeneration else {
+                    self.refreshVolumesInBackground()
+                    return
+                }
+
+                if knownURLs == nil {
+                    self.cachedVolumeURLs = urls
+                }
+                self.latestVolumes = volumes
+
+                if let current = self.current {
+                    self.current = DiskMetrics(
+                        timestamp: current.timestamp,
+                        volumes: volumes,
+                        readSpeed: current.readSpeed,
+                        writeSpeed: current.writeSpeed
+                    )
+                }
+            }
+        }
+    }
+
+    /// Lists mounted, visible, local volumes. Network shares are left out
+    /// because they are the volumes most likely to stall.
+    private func discoverLocalVolumeURLs() -> [URL] {
+        let urls = FileManager.default.mountedVolumeURLs(
+            includingResourceValuesForKeys: [.volumeIsLocalKey],
+            options: [.skipHiddenVolumes]
+        ) ?? []
+
+        return urls.filter { url in
+            (try? url.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) ?? true
+        }
+    }
+
+    private func readVolumeInfo(for urls: [URL]) -> [VolumeInfo] {
+        urls.compactMap { cachedURL -> VolumeInfo? in
+            // URL caches resource values, so drop them to get fresh capacity.
+            var url = cachedURL
+            url.removeAllCachedResourceValues()
+
             guard let values = try? url.resourceValues(forKeys: [
                 .volumeNameKey,
                 .volumeTotalCapacityKey,
@@ -248,7 +344,12 @@ class DiskMonitor {
                 free: UInt64(available),
                 smartStatus: .verified
             )
-        } ?? []
+        }
+    }
+
+    private func fetchMetrics() -> DiskMetrics? {
+        let sampleTime = Date()
+        let volumes = latestVolumes
 
         let counters = readDiskIOCounters()
         let elapsed = previousIOSampleTime.map { sampleTime.timeIntervalSince($0) } ?? 0
