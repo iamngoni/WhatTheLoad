@@ -68,13 +68,25 @@ Built app path:
 ~/Library/Developer/Xcode/DerivedData/WhatTheLoad-*/Build/Products/Release/WhatTheLoad.app
 ```
 
-## Install to Applications
+## Install
+
+Download the DMG from the [latest release](https://github.com/iamngoni/WhatTheLoad/releases/latest) and drag WhatTheLoad into Applications. Requires macOS 26.2 or later.
+
+Release builds update themselves with [Sparkle](https://sparkle-project.org): they check daily and install once the panel is closed. Use **Check for Updates…** in the right-click menu, or turn automatic updates off in Settings. Development builds never update.
+
+## Publish a release
+
+Needs the Developer ID certificate, a `notarytool` keychain profile and the Sparkle key in the login keychain. Keep the Sparkle key: without it, installed copies reject new versions.
+
+1. Set the new version in `VERSION` and in the Xcode project (`MARKETING_VERSION` and `CURRENT_PROJECT_VERSION`), then merge to `master`.
+2. Tag the merge commit `v<VERSION>` and push the tag.
+3. Run:
 
 ```bash
-pkill -x WhatTheLoad || true
-cp -R ~/Library/Developer/Xcode/DerivedData/WhatTheLoad-*/Build/Products/Release/WhatTheLoad.app /Applications/
-open /Applications/WhatTheLoad.app
+NOTARY_KEYCHAIN_PROFILE=maccu-notary ./scripts/publish_release.sh
 ```
+
+It tests, builds, signs and notarizes the app, then publishes the DMG, update ZIP, `appcast.xml` and Homebrew cask.
 
 ## Diagnostics Export Contents
 
