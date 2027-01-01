@@ -169,7 +169,7 @@ struct KeyRow: View {
             Text(name).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 4)
             if let note { Text(note).font(.system(size: 12)).foregroundStyle(Theme.inkSoft) }
-            Text(value).fontWeight(.semibold)
+            Text(value).fontWeight(.semibold).fixedSize()
         }
         .frame(height: 24)
         .contentShape(Rectangle())

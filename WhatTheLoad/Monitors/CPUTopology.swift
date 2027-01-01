@@ -31,11 +31,12 @@ struct CPUTopology {
 
         var core = IOIteratorNext(iterator)
         while core != 0 {
-            func bytes(_ key: String) -> Data? {
-                IORegistryEntryCreateCFProperty(core, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Data
+            func property(_ key: String) -> Any? {
+                IORegistryEntryCreateCFProperty(core, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
             }
-            if let type = bytes("cluster-type")?.first, let id = bytes("logical-cpu-id") ?? bytes("cpu-id"), let number = id.first {
-                groups[String(UnicodeScalar(type)), default: []].append(Int(number))
+            if let type = (property("cluster-type") as? Data)?.first,
+               let number = property("logical-cpu-id") as? Int ?? (property("cpu-id") as? Data)?.first.map(Int.init) {
+                groups[String(UnicodeScalar(type)), default: []].append(number)
             }
             IOObjectRelease(core)
             core = IOIteratorNext(iterator)

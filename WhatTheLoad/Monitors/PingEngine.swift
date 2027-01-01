@@ -21,6 +21,8 @@ nonisolated final class PingEngine: @unchecked Sendable {
     }
 
     private static let window = 100
+    /// Fewer attempts say nothing about how steady a connection is.
+    private static let enough = 10
     private static let timeout: TimeInterval = 2
     private static let pause: TimeInterval = 1
 
@@ -97,8 +99,8 @@ nonisolated final class PingEngine: @unchecked Sendable {
         let steps = zip(answers, answers.dropFirst()).map { abs($1 - $0) }.suffix(30)
         return Quality(
             ping: results.last.flatMap { $0 } ?? (recent.contains { $0 != nil } ? answers.last : nil),
-            jitter: steps.isEmpty ? nil : steps.reduce(0, +) / Double(steps.count),
-            loss: results.count < 3 ? nil : Double(results.count - answers.count) / Double(results.count) * 100,
+            jitter: results.count < enough || steps.isEmpty ? nil : steps.reduce(0, +) / Double(steps.count),
+            loss: results.count < enough ? nil : Double(results.count - answers.count) / Double(results.count) * 100,
             isReachable: results.count < 3 ? nil : recent.contains { $0 != nil }
         )
     }

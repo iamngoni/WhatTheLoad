@@ -56,16 +56,14 @@ final class ScreenTests: XCTestCase {
         for section in PanelSection.allCases {
             try draw("Live \(section.rawValue)", monitors) { $0.section = section }
         }
-        dump(monitors.cpu.current)
-        dump(monitors.gpu.current)
-        dump(monitors.gpu.sensors)
-        dump(monitors.memory.current)
-        dump(monitors.network.current)
-        dump(monitors.wifi.current)
-        dump(monitors.battery.current)
-        dump(monitors.disk.current)
-        dump(CPUTopology.current)
-        print("TOTAL", monitors.processes.load.total() ?? -1, monitors.processes.load.busiest(8))
+        var report = ""
+        let readings: [Any?] = [
+            monitors.cpu.current, monitors.gpu.current, monitors.gpu.sensors, monitors.memory.current, monitors.network.current,
+            monitors.wifi.current, monitors.battery.current, monitors.disk.current, CPUTopology.current,
+            monitors.processes.load.busiest(8), monitors.processes.load.total()
+        ]
+        for reading in readings { dump(reading, to: &report) }
+        try report.write(toFile: XCTUnwrap(environment["SHOTS"]) + "/live.txt", atomically: true, encoding: .utf8)
         monitors.stopAll()
     }
 

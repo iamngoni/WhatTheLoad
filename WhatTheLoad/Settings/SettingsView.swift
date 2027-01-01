@@ -52,9 +52,9 @@ struct SettingsView: View {
 
     @ViewBuilder private var alerts: some View {
         BlockTitle("Alerts")
-        SwitchRow("Keep track of problems", isOn: $settings.alertsEnabled)
+        SwitchRow("Tell me when something is wrong", isOn: $settings.alertsEnabled)
         if settings.alertsEnabled {
-            SwitchRow("Show them as a pop-up too", isOn: $settings.alertPopupsEnabled)
+            SwitchRow("Show it as a pop-up", isOn: $settings.alertPopupsEnabled)
             SliderRow(title: "CPU above", value: $settings.cpuUsageAlertThreshold, range: 50...100, format: Format.percent)
             SliderRow(title: "CPU hotter than", value: $settings.cpuTempAlertThreshold, range: 60...110, format: Format.temperature)
             SliderRow(title: "Lost packets", value: $settings.packetLossAlertThreshold, range: 1...20, format: Format.percent)
@@ -95,7 +95,7 @@ struct SettingsView: View {
     }
 
     private func interval(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>, step: Double = 1) -> some View {
-        SliderRow(title: title, value: value, range: range, step: step) { String(format: "%g s", $0) }
+        SliderRow(title: title, value: value, range: range, step: step) { String(format: $0 == $0.rounded() ? "%.0f s" : "%.1f s", $0) }
     }
 
     private var intervalValues: [Double] { settings.intervals }

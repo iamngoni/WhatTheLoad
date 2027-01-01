@@ -20,7 +20,7 @@ struct CPUSection: View {
 
         VStack(alignment: .leading, spacing: 0) {
             SectionHead(answer: cores.isEmpty ? "Taking the first readings" : Answers.cpu(cores: cores, isThrottled: cpu?.isThrottled ?? false)) {
-                Text("CPU \(Format.percent(cpu?.totalUsage ?? 0)) now")
+                Text(cpu.map { "CPU \(Format.percent($0.totalUsage)) now" } ?? "This takes a few seconds")
             } control: { RangePicker(range: Bindable(state).range) }
 
             AreaGraph(
@@ -32,10 +32,11 @@ struct CPUSection: View {
             )
             .padding(.bottom, 10)
 
-            BlockTitle("Cores", note: "Busiest first")
-            CoreBars(cores: cores).padding(.bottom, 12)
-
-            FactRow(facts: facts)
+            if !cores.isEmpty {
+                BlockTitle("Cores", note: "Busiest first")
+                CoreBars(cores: cores).padding(.bottom, 12)
+                FactRow(facts: facts)
+            }
 
             BlockTitle("Busiest apps", note: "Share of the whole Mac")
             if busiest.isEmpty { SmallNote("Nothing is using much right now.") }

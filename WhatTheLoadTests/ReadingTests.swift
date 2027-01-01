@@ -55,14 +55,15 @@ final class ReadingTests: XCTestCase {
 
     func testConnectionQuality() {
         XCTAssertNil(PingEngine.quality(of: [20, nil]).isReachable)
-        let steady = PingEngine.quality(of: [20, 22, 20, 22])
+        let steady = PingEngine.quality(of: Array(repeating: [20, 22], count: 6).flatMap { $0 })
+        XCTAssertNil(PingEngine.quality(of: [20, nil, 22, 20]).loss, "Too early to tell")
         XCTAssertEqual(steady, .init(ping: 22, jitter: 2, loss: 0, isReachable: true))
         let gone = PingEngine.quality(of: [20, nil, nil, nil, nil, nil])
         XCTAssertNil(gone.ping)
         XCTAssertEqual(gone.isReachable, false)
 
         for _ in 0..<300 {
-            let results = (0..<Int.random(in: 3...100, using: &random)).map { _ in
+            let results = (0..<Int.random(in: 10...100, using: &random)).map { _ in
                 Bool.random(using: &random) ? Double.random(in: 1...900, using: &random) : nil
             }
             let quality = PingEngine.quality(of: results)

@@ -468,6 +468,7 @@ class DiskMonitor {
             }
             return DiskCleanupCategoryStatus(key: key, paths: paths, size: size)
         }
+        .sorted { $0.size > $1.size }
     }
 
     /// Only caches belong here. Never add anything from Application Support:

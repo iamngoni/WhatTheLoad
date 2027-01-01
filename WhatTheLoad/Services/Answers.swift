@@ -68,7 +68,9 @@ enum Answers {
     }
 
     static func disk(free: UInt64, total: UInt64, cleanable: UInt64) -> String {
-        if total > 0, Double(free) / Double(total) < 0.1 { return "Your disk is nearly full" }
+        if total > 0, Double(free) / Double(total) < 0.1 {
+            return cleanable >= 1_000_000_000 ? "Your disk is nearly full, but \(Format.storage(cleanable)) can go" : "Your disk is nearly full"
+        }
         if cleanable >= 1_000_000_000 { return "You can free up \(Format.storage(cleanable))" }
         return "Your disk has \(Format.storage(free)) free"
     }

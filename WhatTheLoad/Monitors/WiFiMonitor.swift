@@ -54,8 +54,9 @@ final class WiFiMonitor {
             #if DEBUG
             print("WiFiMonitor: Manual location permission request")
             #endif
+            // The permission is enough for the network name. Following the location
+            // would cost battery and make the Wi-Fi scan all the time.
             locationManager.requestAlwaysAuthorization()
-            locationManager.startUpdatingLocation()
 
             // If macOS doesn't present a prompt (common for background menu bar apps),
             // keep the UI in a state that offers manual fallback to Settings.
@@ -82,8 +83,7 @@ final class WiFiMonitor {
             if status != .notDetermined {
                 self.didAttemptLocationPermissionRequest = false
             }
-            self.updateLocationSampling(for: status)
-            self.update()
+            if self.timer != nil { self.update() }
         }
 
         manager.delegate = delegate
@@ -96,7 +96,6 @@ final class WiFiMonitor {
         #if DEBUG
         print("WiFiMonitor: Location authorization status: \(status.rawValue)")
         #endif
-        updateLocationSampling(for: status)
     }
 
     func start(interval: TimeInterval = 1.0) {
@@ -143,17 +142,6 @@ final class WiFiMonitor {
                 self?.isDNSFailing = time == nil
                 self?.isMeasuringDNS = false
             }
-        }
-    }
-
-    private func updateLocationSampling(for status: CLAuthorizationStatus) {
-        guard let locationManager else { return }
-
-        switch status {
-        case .authorizedAlways, .authorizedWhenInUse:
-            locationManager.startUpdatingLocation()
-        default:
-            locationManager.stopUpdatingLocation()
         }
     }
 
