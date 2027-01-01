@@ -1,135 +1,113 @@
+//
+//  WhatTheLoad
+//  PingEngine.swift
+//
+//  Created by Ngonidzashe Mangudya on 02/01/2027.
+//  Copyright (c) 2027 Codecraft Solutions.
+//
+
 import Foundation
 import Network
 
-class PingEngine {
-    private var connection: NWConnection?
+/// Measures how long a host takes to answer, by opening a connection to it
+/// about once a second. A refused connection is an answer too.
+nonisolated final class PingEngine: @unchecked Sendable {
+    struct Quality: Equatable {
+        var ping: Double?
+        var jitter: Double?
+        var loss: Double?
+        /// None until there have been a few attempts.
+        var isReachable: Bool?
+    }
+
+    private static let window = 100
+    /// Fewer attempts say nothing about how steady a connection is.
+    private static let enough = 10
+    private static let timeout: TimeInterval = 2
+    private static let pause: TimeInterval = 1
+
     private let host: String
     private let port: UInt16
-    private let queue = DispatchQueue(label: "wtl.pingengine", qos: .background)
+    private let queue = DispatchQueue(label: "WhatTheLoad.PingEngine", qos: .utility)
+    private var connection: NWConnection?
     private var isRunning = false
-    private var reconnectScheduled = false
-
-    private var measurements: [Double] = []
-    private let maxSamples = 30
-    private var attempts = 0
-    private var failures = 0
-
-    var currentPing: Double? {
-        measurements.last
-    }
-
-    var averagePing: Double? {
-        guard !measurements.isEmpty else { return nil }
-        return measurements.reduce(0, +) / Double(measurements.count)
-    }
-
-    var jitter: Double? {
-        guard measurements.count > 1 else { return nil }
-
-        var deltas: [Double] = []
-        for i in 1..<measurements.count {
-            deltas.append(abs(measurements[i] - measurements[i-1]))
-        }
-
-        return deltas.reduce(0, +) / Double(deltas.count)
-    }
-
-    var packetLoss: Double = 0
+    private var attempt = 0
+    private var results: [Double?] = []
 
     init(host: String, port: UInt16 = 80) {
         self.host = host
         self.port = port
     }
 
+    var quality: Quality { queue.sync { Self.quality(of: results) } }
+
     func start() {
-        isRunning = true
-        reconnectScheduled = false
-        startConnection()
+        queue.async {
+            guard !self.isRunning else { return }
+            self.isRunning = true
+            self.connect()
+        }
     }
 
     func stop() {
-        isRunning = false
-        reconnectScheduled = false
-        connection?.cancel()
-        connection = nil
+        queue.async {
+            self.isRunning = false
+            self.attempt += 1
+            self.connection?.cancel()
+            self.connection = nil
+        }
     }
 
-    private func startConnection() {
-        guard isRunning else { return }
+    private func connect() {
+        guard isRunning, let port = NWEndpoint.Port(rawValue: port) else { return }
+        attempt += 1
+        let current = attempt
+        let startedAt = DispatchTime.now()
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: .tcp)
+        self.connection = connection
 
-        let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(integerLiteral: port))
-        let newConnection = NWConnection(to: endpoint, using: .tcp)
-        connection = newConnection
-
-        newConnection.stateUpdateHandler = { [weak self, weak newConnection] state in
-            guard let self, let connection = newConnection else { return }
-
+        connection.stateUpdateHandler = { [weak self] state in
             switch state {
-            case .ready:
-                self.sendPing(on: connection)
+            case .ready, .waiting(.posix(.ECONNREFUSED)), .failed(.posix(.ECONNREFUSED)):
+                let elapsed = DispatchTime.now().uptimeNanoseconds - startedAt.uptimeNanoseconds
+                self?.finish(current, milliseconds: Double(elapsed) / 1_000_000)
             case .failed:
-                self.recordFailure()
-                self.scheduleReconnect()
-            case .cancelled:
-                break
+                self?.finish(current, milliseconds: nil)
             default:
                 break
             }
         }
-
-        newConnection.start(queue: queue)
-    }
-
-    private func sendPing(on connection: NWConnection) {
-        let start = Date()
-        attempts += 1
-
-        connection.send(content: Data([0x00]), completion: .contentProcessed { [weak self, weak connection] error in
-            guard let self else { return }
-            let latency = Date().timeIntervalSince(start) * 1000 // ms
-
-            if error == nil {
-                self.recordSuccess(latency: latency)
-            } else {
-                self.recordFailure()
-            }
-
-            connection?.cancel()
-            self.scheduleReconnect()
-        })
-    }
-
-    private func scheduleReconnect() {
-        guard isRunning, !reconnectScheduled else { return }
-        reconnectScheduled = true
-
-        queue.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-            guard let self else { return }
-            self.reconnectScheduled = false
-            guard self.isRunning else { return }
-            self.connection?.cancel()
-            self.connection = nil
-            self.startConnection()
+        connection.start(queue: queue)
+        queue.asyncAfter(deadline: .now() + Self.timeout) { [weak self] in
+            self?.finish(current, milliseconds: nil)
         }
     }
 
-    private func recordSuccess(latency: Double) {
-        measurements.append(latency)
-        if measurements.count > maxSamples {
-            measurements.removeFirst()
-        }
-
-        // Decay packet loss after successful samples
-        packetLoss = calculatedPacketLoss()
+    private func finish(_ finished: Int, milliseconds: Double?) {
+        guard finished == attempt, isRunning else { return }
+        attempt += 1
+        connection?.cancel()
+        connection = nil
+        results.append(milliseconds)
+        if results.count > Self.window { results.removeFirst() }
+        queue.asyncAfter(deadline: .now() + Self.pause) { [weak self] in self?.connect() }
     }
 
-    private func recordFailure() {
-        failures += 1
-        packetLoss = calculatedPacketLoss()
+    private static func middle(of values: [Double]) -> Double? {
+        values.isEmpty ? nil : values.sorted()[values.count / 2]
     }
 
-    private func calculatedPacketLoss() -> Double {
-        guard attempts > 0 else { return 0 }
-        return min(max((Double(failures) / Double(attempts)) * 100.0, 0), 100)
+    static func quality(of results: [Double?]) -> Quality {
+        let answers = results.compactMap { $0 }
+        let recent = results.suffix(5)
+        // A single hiccup, as Wi-Fi has now and then, doesn't make a connection shaky.
+        let latest = zip(answers, answers.dropFirst()).map { abs($1 - $0) }.suffix(30).sorted()
+        let steps = latest.dropLast(latest.count / 10)
+        return Quality(
+            ping: middle(of: recent.compactMap { $0 }),
+            jitter: results.count < enough || steps.isEmpty ? nil : steps.reduce(0, +) / Double(steps.count),
+            loss: results.count < enough ? nil : Double(results.count - answers.count) / Double(results.count) * 100,
+            isReachable: results.count < 3 ? nil : recent.contains { $0 != nil }
+        )
     }
 }

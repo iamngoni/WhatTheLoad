@@ -2,38 +2,23 @@
 
 WhatTheLoad is a macOS menu bar diagnostics app focused on fast, practical system visibility.
 
-It shows live network throughput in the menu bar and provides a compact popover with deep system tabs for CPU, memory, network, Wi-Fi, disk, processes, timeline history, and battery.
+It answers in plain words: what your Mac is busy with, which app is behind it, and what you can do about it.
 
 ## Highlights
 
-- Live menu bar telemetry:
-  - Download/upload speed (`↓` / `↑`)
-  - Battery time remaining or charging state (no battery percentage noise)
-- Multi-tab diagnostics dashboard:
-  - CPU, Memory, Network, Wi-Fi, Disk, Processes, Timeline, Battery
-- Smart alert engine:
-  - CPU usage, CPU temp, memory pressure, packet loss, jitter, low disk, low battery
-  - Cooldown + quiet hours
-  - Blocking popups for critical events
-- Timeline + history:
-  - Persisted events and periodic metric snapshots
-  - 24h / 7d view with trend sparklines
-- Network incident detection:
-  - Gateway unreachable
-  - Internet outage
-  - DNS failure
-  - Unstable link
-- Disk cleanup tools:
-  - Category cleanup with size estimates: Caches, Logs, DerivedData, Browser Caches
-  - Finder reveal and trash actions
-- Process drilldown:
-  - Select process for details, CPU/memory trends, executable path, open file/socket counts
-  - Guarded Quit / Force Quit actions
-- Battery automation:
-  - Auto-enable low-power polling profile on low battery
-  - Optional auto-open Battery settings
-- Diagnostics bundle export:
-  - `snapshot.json`, `timeline_events.json`, `metric_snapshots.json`, `process_top.json`, `network_diagnostics.json`
+- **Overview**: the apps behind the load, memory, graphics, network, disk, temperature and battery at a glance
+- **CPU and GPU**: every core, performance and efficiency apart, temperature, watts for the whole Mac and the busiest apps
+- **Memory**: what uses it, real memory pressure, and what moved to disk
+- **Network and Wi-Fi**: live speed, the way from your Mac to the router to the internet, ping, jitter, loss, and a speed test
+- **Disk**: reading and writing, caches and logs that are safe to clean, and your largest folders
+- **Processes**: search, sort, details, Quit and Force quit
+- **Timeline**: a day or a week of readings and everything that happened
+- **Battery**: charge, health, cycles, watts and temperature
+- **Menu bar**: up to three readings of your choice
+- **Alerts**: for a busy or hot CPU, a shaky connection, a full disk and a low battery, with quiet hours
+- **Diagnostics export**: everything in one ZIP for support
+
+Graphs show exact values when you point at them, in 1 minute, 5 minutes and 1 hour. Readings your Mac doesn't report are left out.
 
 ## Permissions
 
@@ -41,9 +26,9 @@ It shows live network throughput in the menu bar and provides a compact popover 
 
 macOS can hide SSID unless location permission is granted.
 
-WhatTheLoad supports this flow directly in the Wi-Fi tab:
+The Wi-Fi screen asks for it. The permission is used for the name only; your location is never read.
 
-- `Request Access`
+- `Allow location`
 - `Open Location Settings` fallback when macOS does not show the prompt
 
 Required `Info.plist` keys are included for location usage descriptions.

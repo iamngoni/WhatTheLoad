@@ -13,8 +13,11 @@ final class HistoryStore {
     private let retentionInterval: TimeInterval = 7 * 24 * 60 * 60
     private var persistWorkItem: DispatchWorkItem?
 
-    private init() {
-        loadFromDisk()
+    private let isPersistent: Bool
+
+    init(isPersistent: Bool = true) {
+        self.isPersistent = isPersistent
+        if isPersistent { loadFromDisk() }
     }
 
     func start(with coordinator: MonitorCoordinator) {
@@ -58,10 +61,6 @@ final class HistoryStore {
             return
         }
 
-        let memoryUsedPercent = memory.total > 0
-            ? ((Double(memory.used + memory.wired) / Double(memory.total)) * 100)
-            : 0
-
         let pressureScore: Double
         switch memory.pressure {
         case .normal: pressureScore = 0
@@ -73,7 +72,7 @@ final class HistoryStore {
 
         let snapshot = MetricSnapshot(
             cpuUsage: cpu.totalUsage,
-            memoryUsedPercent: memoryUsedPercent,
+            memoryUsedPercent: memory.usedPercent,
             memoryPressureScore: pressureScore,
             networkDownload: network.downloadSpeed,
             networkUpload: network.uploadSpeed,
@@ -116,6 +115,7 @@ final class HistoryStore {
     }
 
     private func debouncedPersist() {
+        guard isPersistent else { return }
         persistWorkItem?.cancel()
         let workItem = DispatchWorkItem { [weak self] in
             self?.persistToDisk()

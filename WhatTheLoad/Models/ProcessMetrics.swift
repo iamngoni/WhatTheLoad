@@ -9,11 +9,7 @@ struct ProcessDetails: Identifiable {
     let id: Int32 // PID
     let name: String
     let executablePath: String
+    /// Percent of the whole Mac.
     let cpuUsage: Double
     let memoryUsage: UInt64
-    let state: ProcessState
-}
-
-enum ProcessState {
-    case running, sleeping, stopped, zombie, unknown
 }

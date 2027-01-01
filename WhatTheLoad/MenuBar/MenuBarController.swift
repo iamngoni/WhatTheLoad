@@ -45,13 +45,13 @@ class MenuBarController {
             appendContent(for: item, to: attributedString)
         }
 
-        button.attributedTitle = attributedString
+        if button.attributedTitle != attributedString { button.attributedTitle = attributedString }
     }
 
     private var baseAttributes: [NSAttributedString.Key: Any] {
         [
-            .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
-            .foregroundColor: NSColor.white
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
+            .foregroundColor: NSColor.labelColor
         ]
     }
 
@@ -59,6 +59,8 @@ class MenuBarController {
         switch item {
         case .cpu:
             appendCPU(to: string)
+        case .gpu:
+            appendGPU(to: string)
         case .memory:
             appendMemory(to: string)
         case .network:
@@ -109,15 +111,20 @@ class MenuBarController {
         ))
     }
 
+    private func appendGPU(to string: NSMutableAttributedString) {
+        appendIcon(MenuBarItem.gpu.symbolName, to: string)
+        let text = monitors.gpu.current.map { String(format: "%.0f%%", $0.usage) } ?? "–"
+        string.append(NSAttributedString(string: text, attributes: baseAttributes))
+    }
+
     private func appendMemory(to string: NSMutableAttributedString) {
         appendIcon(MenuBarItem.memory.symbolName, to: string)
         guard let mem = monitors.memory.current, mem.total > 0 else {
             string.append(NSAttributedString(string: "–", attributes: baseAttributes))
             return
         }
-        let usedPercent = Double(mem.used) / Double(mem.total) * 100
         string.append(NSAttributedString(
-            string: String(format: "%.0f%%", usedPercent),
+            string: String(format: "%.0f%%", mem.usedPercent),
             attributes: baseAttributes
         ))
     }
@@ -126,11 +133,16 @@ class MenuBarController {
         let download = monitors.network.current?.downloadSpeed ?? 0
         let upload = monitors.network.current?.uploadSpeed ?? 0
 
-        string.append(NSAttributedString(string: "↓", attributes: baseAttributes))
-        string.append(NSAttributedString(string: compactRate(download), attributes: baseAttributes))
-        string.append(NSAttributedString(string: " ", attributes: baseAttributes))
-        string.append(NSAttributedString(string: "↑", attributes: baseAttributes))
-        string.append(NSAttributedString(string: compactRate(upload), attributes: baseAttributes))
+        appendArrow("↓", color: Theme.load1NS, to: string)
+        string.append(NSAttributedString(string: Format.rate(download) + " ", attributes: baseAttributes))
+        appendArrow("↑", color: Theme.load3NS, to: string)
+        string.append(NSAttributedString(string: Format.rate(upload), attributes: baseAttributes))
+    }
+
+    private func appendArrow(_ arrow: String, color: NSColor, to string: NSMutableAttributedString) {
+        var attributes = baseAttributes
+        attributes[.foregroundColor] = color
+        string.append(NSAttributedString(string: arrow, attributes: attributes))
     }
 
     private func appendDisk(to string: NSMutableAttributedString) {
@@ -168,26 +180,6 @@ class MenuBarController {
     }
 
     // MARK: - Helpers
-
-    private func compactRate(_ bytesPerSecond: Double) -> String {
-        let units = ["B/s", "K/s", "M/s", "G/s"]
-        var value = max(bytesPerSecond, 0)
-        var unitIndex = 0
-
-        while value >= 1000, unitIndex < units.count - 1 {
-            value /= 1000
-            unitIndex += 1
-        }
-
-        let decimals: Int
-        switch value {
-        case 0..<10: decimals = 1
-        case 10..<100: decimals = 1
-        default: decimals = 0
-        }
-
-        return String(format: "%.\(decimals)f%@", value, units[unitIndex])
-    }
 
     private func batteryTimeText(for battery: BatteryMetrics) -> String? {
         if let timeRemaining = battery.timeRemaining {

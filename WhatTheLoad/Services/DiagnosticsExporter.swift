@@ -56,18 +56,17 @@ enum DiagnosticsExporter {
             "cpu": [
                 "usage": cpu?.totalUsage as Any,
                 "temperature": cpu?.temperature as Any,
-                "frequency": cpu?.frequency as Any,
                 "isThrottled": cpu?.isThrottled as Any,
                 "perCoreUsage": cpu?.perCoreUsage as Any
             ],
             "memory": [
                 "used": memory?.used as Any,
+                "apps": memory?.apps as Any,
                 "wired": memory?.wired as Any,
                 "compressed": memory?.compressed as Any,
                 "free": memory?.free as Any,
                 "pressure": memory?.pressure.description as Any,
                 "swapUsed": memory?.swapUsed as Any,
-                "swapTotal": memory?.swapTotal as Any,
                 "total": memory?.total as Any
             ],
             "network": [
@@ -75,7 +74,7 @@ enum DiagnosticsExporter {
                 "upload": network?.uploadSpeed as Any,
                 "interface": network?.interfaceName as Any,
                 "localIP": network?.localIP as Any,
-                "activeConnections": network?.activeConnections as Any
+                "activeConnections": monitors.network.openConnections as Any
             ],
             "wifi": [
                 "ssid": wifi?.ssid as Any,
@@ -138,7 +137,7 @@ enum DiagnosticsExporter {
     }
 
     private static func buildProcessTop(monitors: MonitorCoordinator) -> [ProcessExportEntry] {
-        Array(monitors.processes.current?.processes.prefix(80) ?? []).map {
+        (monitors.processes.current?.processes ?? []).sorted { $0.cpuUsage > $1.cpuUsage }.prefix(80).map {
             ProcessExportEntry(
                 pid: $0.id,
                 name: $0.name,

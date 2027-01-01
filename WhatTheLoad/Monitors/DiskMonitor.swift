@@ -6,9 +6,9 @@ import AppKit
 @Observable
 class DiskMonitor {
     var current: DiskMetrics?
-    var history: [DiskMetrics] = []
+    var reading = SampleHistory()
+    var writing = SampleHistory()
 
-    var cacheFolderSize: UInt64 = 0
     var cleanupCategories: [DiskCleanupCategoryStatus] = []
     var largestConsumers: [DiskSpaceConsumer] = []
     var largestCacheEntries: [DiskSpaceConsumer] = []
@@ -17,10 +17,13 @@ class DiskMonitor {
     var cleanupStatus: String?
     var lastSpaceAnalysisAt: Date?
 
+    private(set) var smartStatus: SMARTStatus = .unknown
+
     private var timer: Timer?
     private var previousReadBytes: UInt64 = 0
     private var previousWriteBytes: UInt64 = 0
     private var previousIOSampleTime: Date?
+    @ObservationIgnored private var hasBaseline = false
     private let historyStore = HistoryStore.shared
 
     // Volume reads (statfs) can block for seconds on slow, sleeping or network
@@ -35,7 +38,6 @@ class DiskMonitor {
     @ObservationIgnored private var volumeObservers: [NSObjectProtocol] = []
 
     private struct SpaceAnalysisResult {
-        let cacheFolderSize: UInt64
         let cleanupCategories: [DiskCleanupCategoryStatus]
         let largestConsumers: [DiskSpaceConsumer]
         let largestCacheEntries: [DiskSpaceConsumer]
@@ -48,7 +50,7 @@ class DiskMonitor {
         }
         observeVolumeChanges()
         update()
-        refreshSpaceAnalysis()
+        readDiskHealth()
     }
 
     func stop() {
@@ -58,6 +60,39 @@ class DiskMonitor {
         let center = NSWorkspace.shared.notificationCenter
         volumeObservers.forEach { center.removeObserver($0) }
         volumeObservers.removeAll()
+    }
+
+    /// What a cleanup can free, counting nothing twice.
+    var cleanableSize: UInt64 { cleanupCategories.reduce(0) { $0 + $1.size } }
+
+    /// Looking through folders takes a while and may make macOS ask for
+    /// permission, so it waits until somebody opens the Disk section.
+    func analyzeSpaceIfNeeded() {
+        if let last = lastSpaceAnalysisAt, Date().timeIntervalSince(last) < 600 { return }
+        refreshSpaceAnalysis()
+    }
+
+    /// Folders that macOS or apps can't do without: they can be shown, not thrown away.
+    static func isEssential(_ path: String) -> Bool {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        guard path.hasPrefix(home + "/") else { return true }
+        let inside = path.dropFirst(home.count + 1).split(separator: "/")
+        if inside.first == ".Trash" { return true }
+        return inside.count <= 1 || (inside.first == "Library" && inside.count <= 2)
+    }
+
+    private func readDiskHealth() {
+        guard smartStatus == .unknown else { return }
+        volumeQueue.async { [weak self] in
+            let output = ProcessSampler.run("/usr/sbin/diskutil", ["info", "-plist", "/"]) ?? ""
+            let info = try? PropertyListSerialization.propertyList(from: Data(output.utf8), format: nil) as? [String: Any]
+            let status: SMARTStatus = switch info?["SMARTStatus"] as? String {
+            case "Verified": .verified
+            case "Failing": .failing
+            default: .unknown
+            }
+            DispatchQueue.main.async { self?.smartStatus = status }
+        }
     }
 
     func refreshSpaceAnalysis() {
@@ -72,7 +107,6 @@ class DiskMonitor {
 
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                self.cacheFolderSize = analysis.cacheFolderSize
                 self.cleanupCategories = analysis.cleanupCategories
                 self.largestConsumers = analysis.largestConsumers
                 self.largestCacheEntries = analysis.largestCacheEntries
@@ -80,10 +114,6 @@ class DiskMonitor {
                 self.isAnalyzingSpace = false
             }
         }
-    }
-
-    func clearLibraryCaches() {
-        cleanCategory(.caches)
     }
 
     func cleanCategory(_ category: DiskCleanupCategoryKey) {
@@ -100,7 +130,7 @@ class DiskMonitor {
         guard let firstExisting = targets.first(where: {
             FileManager.default.fileExists(atPath: URL(fileURLWithPath: $0).path)
         }) else {
-            cleanupStatus = "No path found for \(category.title)."
+            cleanupStatus = "\(category.title): nothing there yet."
             return
         }
 
@@ -112,7 +142,7 @@ class DiskMonitor {
 
         let homePath = FileManager.default.homeDirectoryForCurrentUser.path
         guard consumer.path.hasPrefix(homePath + "/") else {
-            cleanupStatus = "Only items in your home directory can be moved to Trash."
+            cleanupStatus = "Only things in your home folder can be moved to the Trash."
             return
         }
 
@@ -128,12 +158,12 @@ class DiskMonitor {
 
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
-                    self.cleanupStatus = "Moved \(consumer.name) to Trash (\(self.formatBytes(consumer.size)))."
+                    self.cleanupStatus = "\(consumer.name) is in the Trash, \(self.formatBytes(consumer.size))."
                     self.historyStore.recordEvent(TimelineEvent(
                         severity: .info,
                         category: .disk,
-                        title: "Item Moved to Trash",
-                        message: "\(consumer.name) (\(self.formatBytes(consumer.size)))."
+                        title: "Moved to Trash",
+                        message: "\(consumer.name), \(self.formatBytes(consumer.size))."
                     ))
                     self.isCleaningUpSpace = false
                     self.refreshSpaceAnalysis()
@@ -141,7 +171,7 @@ class DiskMonitor {
             } catch {
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
-                    self.cleanupStatus = "Failed to move \(consumer.name) to Trash: \(error.localizedDescription)"
+                    self.cleanupStatus = "\(consumer.name) couldn’t be moved to the Trash. \(error.localizedDescription)"
                     self.isCleaningUpSpace = false
                 }
             }
@@ -150,29 +180,28 @@ class DiskMonitor {
 
     private func cleanPaths(_ paths: [String], title: String, category: DiskCleanupCategoryKey) {
         guard !paths.isEmpty else {
-            cleanupStatus = "No paths found for \(title)."
+            cleanupStatus = "\(title): nothing to clean."
             return
         }
 
         let homePath = FileManager.default.homeDirectoryForCurrentUser.path
         let safePaths = paths.filter { $0.hasPrefix(homePath + "/") }
         guard !safePaths.isEmpty else {
-            cleanupStatus = "Cleanup is limited to paths in your home directory."
+            cleanupStatus = "Only things in your home folder can be cleaned."
             return
         }
 
         isCleaningUpSpace = true
         cleanupStatus = nil
 
-        let estimatedRemovedSize = safePaths.reduce(UInt64(0)) { partial, path in
-            partial + sizeOfItem(at: URL(fileURLWithPath: path))
-        }
-
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self else { return }
             let fileManager = FileManager.default
+            func measure() -> UInt64 {
+                safePaths.reduce(0) { $0 + self.sizeOfItem(at: URL(fileURLWithPath: $1)) }
+            }
+            let sizeBefore = measure()
 
-            var removedItems = 0
             var failedItems = 0
 
             for path in safePaths {
@@ -186,7 +215,6 @@ class DiskMonitor {
                         for child in children {
                             do {
                                 try fileManager.removeItem(at: child)
-                                removedItems += 1
                             } catch {
                                 failedItems += 1
                             }
@@ -197,27 +225,28 @@ class DiskMonitor {
                 } else {
                     do {
                         try fileManager.removeItem(at: url)
-                        removedItems += 1
                     } catch {
                         failedItems += 1
                     }
                 }
             }
 
+            // Files in use stay, so count what is really gone.
+            let sizeAfter = measure()
+            let freed = sizeBefore > sizeAfter ? sizeBefore - sizeAfter : 0
+
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                let freedText = self.formatBytes(estimatedRemovedSize)
-                if failedItems == 0 {
-                    self.cleanupStatus = "Cleaned \(title) (\(freedText), \(removedItems) items)."
-                } else {
-                    self.cleanupStatus = "Cleaned \(title) (\(freedText), \(removedItems) items, \(failedItems) failed)."
-                }
+                let freedText = self.formatBytes(freed)
+                self.cleanupStatus = failedItems == 0
+                    ? "\(freedText) freed."
+                    : "\(freedText) freed. Some files are in use and stayed."
 
                 self.historyStore.recordEvent(TimelineEvent(
-                    severity: failedItems == 0 ? .info : .warning,
+                    severity: .info,
                     category: .disk,
-                    title: "Cleanup: \(category.title)",
-                    message: self.cleanupStatus ?? "Cleanup completed."
+                    title: "\(category.title) cleaned",
+                    message: self.cleanupStatus ?? ""
                 ))
 
                 self.isCleaningUpSpace = false
@@ -230,11 +259,11 @@ class DiskMonitor {
         guard let metrics = fetchMetrics() else { return }
 
         current = metrics
-        history.append(metrics)
-
-        if history.count > 120 {
-            history.removeFirst()
+        if hasBaseline {
+            reading.add(metrics.readSpeed, at: metrics.timestamp)
+            writing.add(metrics.writeSpeed, at: metrics.timestamp)
         }
+        hasBaseline = true
 
         refreshVolumesInBackground()
     }
@@ -341,8 +370,7 @@ class DiskMonitor {
                 path: url.path,
                 total: UInt64(total),
                 used: used,
-                free: UInt64(available),
-                smartStatus: .verified
+                free: UInt64(available)
             )
         }
     }
@@ -399,7 +427,6 @@ class DiskMonitor {
 
         var consumers: [DiskSpaceConsumer] = []
         let cacheURL = homeURL.appendingPathComponent("Library/Caches", isDirectory: true)
-        let cacheSize = sizeOfItem(at: cacheURL)
 
         for relativePath in candidateRelativePaths {
             let url = homeURL.appendingPathComponent(relativePath, isDirectory: true)
@@ -425,7 +452,6 @@ class DiskMonitor {
         let cleanupCategories = buildCleanupCategories(homeURL: homeURL)
 
         return SpaceAnalysisResult(
-            cacheFolderSize: cacheSize,
             cleanupCategories: cleanupCategories,
             largestConsumers: topConsumers,
             largestCacheEntries: cacheEntries
@@ -442,12 +468,21 @@ class DiskMonitor {
             }
             return DiskCleanupCategoryStatus(key: key, paths: paths, size: size)
         }
+        .sorted { $0.size > $1.size }
     }
 
-    private func categoryPaths(for category: DiskCleanupCategoryKey, homeURL: URL) -> [String] {
+    /// Only caches belong here. Never add anything from Application Support:
+    /// browsers keep bookmarks and passwords there.
+    func categoryPaths(for category: DiskCleanupCategoryKey, homeURL: URL) -> [String] {
         switch category {
         case .caches:
-            return [homeURL.appendingPathComponent("Library/Caches", isDirectory: true).path]
+            // Everything but the browsers, which have a row of their own.
+            let folder = homeURL.appendingPathComponent("Library/Caches", isDirectory: true)
+            let browsers = Set(categoryPaths(for: .browserCaches, homeURL: homeURL))
+            let children = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+            return children.map(\.path).filter { path in
+                !browsers.contains { $0 == path || $0.hasPrefix(path + "/") }
+            }
         case .logs:
             return [homeURL.appendingPathComponent("Library/Logs", isDirectory: true).path]
         case .derivedData:
@@ -458,8 +493,7 @@ class DiskMonitor {
                 homeURL.appendingPathComponent("Library/Caches/Google/Chrome", isDirectory: true).path,
                 homeURL.appendingPathComponent("Library/Caches/Firefox", isDirectory: true).path,
                 homeURL.appendingPathComponent("Library/Caches/Microsoft Edge", isDirectory: true).path,
-                homeURL.appendingPathComponent("Library/Caches/com.brave.Browser", isDirectory: true).path,
-                homeURL.appendingPathComponent("Library/Application Support/Firefox/Profiles", isDirectory: true).path
+                homeURL.appendingPathComponent("Library/Caches/BraveSoftware/Brave-Browser", isDirectory: true).path
             ]
         }
     }
@@ -505,7 +539,7 @@ class DiskMonitor {
         guard let enumerator = fileManager.enumerator(
             at: url,
             includingPropertiesForKeys: Array(keys),
-            options: [.skipsPackageDescendants],
+            options: [],
             errorHandler: { _, _ in true }
         ) else {
             return 0

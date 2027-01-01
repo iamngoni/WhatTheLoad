@@ -18,6 +18,7 @@ final class AlertRulesEngine {
     private var timer: Timer?
     private var lastTriggeredAt: [Rule: Date] = [:]
     private var lastIncidentType: NetworkIncidentType?
+    private var lastIncidentAt: Date?
     private var lastPresentedAlertAt: Date?
 
     var onAlert: ((TimelineSeverity, String, String) -> Void)?
@@ -54,8 +55,8 @@ final class AlertRulesEngine {
                 trigger(
                     .cpuUsageHigh,
                     severity: .warning,
-                    title: "High CPU Usage",
-                    message: String(format: "CPU usage is %.0f%%.", cpu.totalUsage)
+                    title: "CPU was very busy",
+                    message: cpuMessage(cpu.totalUsage)
                 )
             }
 
@@ -63,8 +64,8 @@ final class AlertRulesEngine {
                 trigger(
                     .cpuTempHigh,
                     severity: .critical,
-                    title: "High CPU Temperature",
-                    message: String(format: "CPU temperature is %.0f°C.", temp)
+                    title: "CPU got hot",
+                    message: String(format: "It reached %.0f °C.", temp)
                 )
             }
         }
@@ -73,8 +74,8 @@ final class AlertRulesEngine {
             trigger(
                 .memoryPressure,
                 severity: .critical,
-                title: "Critical Memory Pressure",
-                message: "Memory pressure is critical. Close heavy apps."
+                title: "Memory was full",
+                message: memoryMessage()
             )
         }
 
@@ -84,8 +85,8 @@ final class AlertRulesEngine {
                 trigger(
                     .packetLoss,
                     severity: .warning,
-                    title: "Packet Loss Detected",
-                    message: String(format: "Packet loss is %.1f%%.", packetLoss)
+                    title: "Packets got lost",
+                    message: String(format: "%.0f%% didn’t arrive.", packetLoss)
                 )
             }
 
@@ -94,8 +95,8 @@ final class AlertRulesEngine {
                 trigger(
                     .highJitter,
                     severity: .warning,
-                    title: "High Jitter Detected",
-                    message: String(format: "Jitter is %.0f ms.", jitter)
+                    title: "The connection was uneven",
+                    message: String(format: "Answers varied by %.0f ms.", jitter)
                 )
             }
         }
@@ -106,8 +107,8 @@ final class AlertRulesEngine {
                 trigger(
                     .lowDisk,
                     severity: .critical,
-                    title: "Low Disk Space",
-                    message: String(format: "%@ has %.1f%% free space.", firstVolume.name, freePercent)
+                    title: "Disk nearly full",
+                    message: String(format: "%@ has %.0f%% left.", firstVolume.name, freePercent)
                 )
             }
         }
@@ -126,19 +127,28 @@ final class AlertRulesEngine {
         }
     }
 
+    private func cpuMessage(_ usage: Double) -> String {
+        let reached = String(format: "It reached %.0f%%.", usage)
+        guard let app = monitors.processes.load.busiest(1).first?.name else { return reached }
+        return "\(reached) \(app) was using the most."
+    }
+
+    private func memoryMessage() -> String {
+        guard let app = monitors.processes.apps.max(by: { $0.memory < $1.memory }) else { return "Close an app you don’t need." }
+        return "\(app.name) was using the most, \(Format.memory(app.memory))."
+    }
+
+    private func recoveryMessage() -> String {
+        guard let lastIncidentAt else { return "Everything answers." }
+        return "The problem lasted \(Format.duration(max(60, Date().timeIntervalSince(lastIncidentAt))))."
+    }
+
     private func evaluateIncidentState() {
         let incident = NetworkIncidentAnalyzer.detect(from: monitors.wifi.current)
         let incidentType = incident?.type
 
         if incidentType != lastIncidentType {
             if let incident {
-                historyStore.recordEvent(TimelineEvent(
-                    severity: .warning,
-                    category: .network,
-                    title: incident.title,
-                    message: incident.hint
-                ))
-
                 trigger(
                     .networkIncident,
                     severity: .warning,
@@ -149,11 +159,12 @@ final class AlertRulesEngine {
                 historyStore.recordEvent(TimelineEvent(
                     severity: .info,
                     category: .network,
-                    title: "Network Recovered",
-                    message: "Connectivity checks are back to normal."
+                    title: "The connection is fine again",
+                    message: recoveryMessage()
                 ))
             }
             lastIncidentType = incidentType
+            lastIncidentAt = incidentType == nil ? nil : Date()
         }
     }
 

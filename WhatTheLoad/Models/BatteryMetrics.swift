@@ -4,8 +4,8 @@ struct BatteryMetrics {
     let timestamp: Date
     let chargePercent: Double
     let isCharging: Bool
-    let health: Double // max capacity percentage
-    let cycleCount: Int
+    let health: Double? // max capacity percentage
+    let cycleCount: Int?
     let temperature: Double?
     let timeRemaining: TimeInterval? // seconds
     let powerDraw: Double? // watts

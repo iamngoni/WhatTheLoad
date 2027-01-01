@@ -1,325 +1,151 @@
-import SwiftUI
+//
+//  WhatTheLoad
+//  SettingsView.swift
+//
+//  Created by Ngonidzashe Mangudya on 02/01/2027.
+//  Copyright (c) 2027 Codecraft Solutions.
+//
+
 import ServiceManagement
+import SwiftUI
 
 struct SettingsView: View {
     let monitors: MonitorCoordinator
     let historyStore: HistoryStore
-
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject private var updates = UpdateCoordinator.shared
-    @Environment(\.dismiss) var dismiss
-
-    init(
-        monitors: MonitorCoordinator = .shared,
-        historyStore: HistoryStore = .shared
-    ) {
-        self.monitors = monitors
-        self.historyStore = historyStore
-    }
+    @State private var opensAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var loginProblem: String?
+    @State private var isResetting = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("Settings")
-                    .font(.system(size: 16, weight: .semibold))
-
-                Spacer()
-
-                Button("Done") {
-                    dismiss()
-                }
-                .buttonStyle(.plain)
-                .foregroundColor(.blue)
-            }
-            .padding(16)
-
-            Divider()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    pollIntervalsSection
-                    divider
-                    menuBarSection
-                    divider
-                    alertsSection
-                    divider
-                    batteryAutomationSection
-                    divider
-                    diagnosticsSection
-                    divider
-                    updatesSection
-                    divider
-                    systemSection
-                }
-                .padding(16)
-            }
+        VStack(alignment: .leading, spacing: 0) {
+            SectionHead(answer: "Settings", detail: "Changes apply right away")
+            menuBar
+            alerts
+            lowBattery
+            intervals
+            updateBlock
+            app
         }
-        .frame(width: 360, height: 520)
-        .background(Color(NSColor.windowBackgroundColor))
-    }
-
-    private var pollIntervalsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionHeader(title: "POLL INTERVALS")
-
-            SliderRow(title: "CPU", value: $settings.cpuPollInterval, range: 0.5...10, unit: "s")
-            SliderRow(title: "Memory", value: $settings.memoryPollInterval, range: 1...30, unit: "s")
-            SliderRow(title: "Network", value: $settings.networkPollInterval, range: 0.5...10, unit: "s")
-            SliderRow(title: "Wi-Fi", value: $settings.wifiPollInterval, range: 0.5...10, unit: "s")
-            SliderRow(title: "Disk", value: $settings.diskPollInterval, range: 1...60, unit: "s")
-            SliderRow(title: "Processes", value: $settings.processesPollInterval, range: 1...30, unit: "s")
-            SliderRow(title: "Battery", value: $settings.batteryPollInterval, range: 5...120, unit: "s")
-
-            Button("Apply Polling Changes") {
-                monitors.restartAll()
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+        .task(id: intervalValues) {
+            // Wait until a slider rests before the checks start again.
+            guard intervalValues != monitors.appliedIntervals else { return }
+            try? await Task.sleep(for: .milliseconds(600))
+            if !Task.isCancelled { monitors.restartAll() }
         }
     }
 
-    private var menuBarSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionHeader(title: "MENU BAR")
+    @ViewBuilder private var menuBar: some View {
+        let items = settings.menuBarItems
+        BlockTitle("In the menu bar", note: "Up to 3")
+        ForEach(MenuBarItem.allCases) { item in
+            let place = items.firstIndex(of: item)
+            SwitchRow(item.label, note: place.map { ["1st", "2nd", "3rd"][min($0, 2)] }, isOn: Binding {
+                place != nil
+            } set: { isOn in
+                settings.menuBarItems = isOn ? items + [item] : items.filter { $0 != item }
+            })
+            .disabled(place == nil && items.count >= 3)
+        }
+    }
 
-            Text("Select up to 3 items to display")
-                .font(.system(size: 11))
-                .foregroundColor(.secondary)
-
-            ForEach(MenuBarItem.allCases) { item in
-                Toggle(item.label, isOn: menuBarItemBinding(for: item))
-                    .font(.system(size: 12))
-                    .disabled(!isMenuBarItemSelected(item) && settings.menuBarItems.count >= 3)
+    @ViewBuilder private var alerts: some View {
+        BlockTitle("Alerts")
+        SwitchRow("Tell me when something is wrong", isOn: $settings.alertsEnabled)
+        if settings.alertsEnabled {
+            SwitchRow("Show it as a pop-up", isOn: $settings.alertPopupsEnabled)
+            SliderRow(title: "CPU above", value: $settings.cpuUsageAlertThreshold, range: 50...100, format: Format.percent)
+            SliderRow(title: "CPU hotter than", value: $settings.cpuTempAlertThreshold, range: 60...110, format: Format.temperature)
+            SliderRow(title: "Lost packets", value: $settings.packetLossAlertThreshold, range: 1...20, format: Format.percent)
+            SliderRow(title: "Jitter", value: $settings.jitterAlertThreshold, range: 5...150, step: 5, format: Format.milliseconds)
+            SliderRow(title: "Disk space under", value: $settings.lowDiskFreePercentThreshold, range: 2...30, format: Format.percent)
+            SliderRow(title: "Wait between", value: $settings.alertsCooldownMinutes, range: 1...60) { String(format: "%.0f min", $0) }
+            SwitchRow("Quiet hours", isOn: $settings.alertsQuietHoursEnabled)
+            if settings.alertsQuietHoursEnabled {
+                HourRow(title: "From", hour: $settings.alertsQuietHoursStartHour)
+                HourRow(title: "To", hour: $settings.alertsQuietHoursEndHour)
             }
         }
     }
 
-    private func isMenuBarItemSelected(_ item: MenuBarItem) -> Bool {
-        settings.menuBarItems.contains(item)
-    }
-
-    private func menuBarItemBinding(for item: MenuBarItem) -> Binding<Bool> {
-        Binding(
-            get: { isMenuBarItemSelected(item) },
-            set: { enabled in
-                var current = settings.menuBarItems
-                if enabled {
-                    guard current.count < 3 else { return }
-                    current.append(item)
-                } else {
-                    current.removeAll { $0 == item }
-                }
-                settings.menuBarItems = current
-            }
-        )
-    }
-
-    private var alertsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionHeader(title: "ALERTS")
-
-            Toggle("Enable Alerts", isOn: $settings.alertsEnabled)
-                .font(.system(size: 12))
-
-            if settings.alertsEnabled {
-                Toggle("Show Popup Dialogs", isOn: $settings.alertPopupsEnabled)
-                    .font(.system(size: 12))
-
-
-                SliderRow(title: "Cooldown", value: $settings.alertsCooldownMinutes, range: 1...60, unit: "m")
-
-                Toggle("Quiet Hours", isOn: $settings.alertsQuietHoursEnabled)
-                    .font(.system(size: 12))
-
-                if settings.alertsQuietHoursEnabled {
-                    HourPickerRow(title: "Start", value: $settings.alertsQuietHoursStartHour)
-                    HourPickerRow(title: "End", value: $settings.alertsQuietHoursEndHour)
-                }
-
-                SliderRow(title: "CPU %", value: $settings.cpuUsageAlertThreshold, range: 50...100, unit: "%")
-                SliderRow(title: "CPU Temp", value: $settings.cpuTempAlertThreshold, range: 60...110, unit: "°C")
-                SliderRow(title: "Packet Loss", value: $settings.packetLossAlertThreshold, range: 1...20, unit: "%")
-                SliderRow(title: "Jitter", value: $settings.jitterAlertThreshold, range: 5...150, unit: "ms")
-                SliderRow(title: "Low Disk", value: $settings.lowDiskFreePercentThreshold, range: 2...30, unit: "%")
-            }
-
-            Toggle("Low Battery Popup", isOn: $settings.lowBatteryAlertsEnabled)
-                .font(.system(size: 12))
-
-            if settings.lowBatteryAlertsEnabled {
-                SliderRow(title: "Battery Alert", value: $settings.lowBatteryAlertThreshold, range: 5...50, unit: "%")
-            }
+    @ViewBuilder private var lowBattery: some View {
+        BlockTitle("Low battery")
+        SwitchRow("Warn me", isOn: $settings.lowBatteryAlertsEnabled)
+        if settings.lowBatteryAlertsEnabled {
+            SliderRow(title: "Battery under", value: $settings.lowBatteryAlertThreshold, range: 5...50, format: Format.percent)
+        }
+        SwitchRow("Check less often when low", isOn: $settings.batteryAutomationEnabled)
+        if settings.batteryAutomationEnabled {
+            SliderRow(title: "Starts at", value: $settings.batteryAutomationThreshold, range: 5...60, format: Format.percent)
+            SwitchRow("Open Battery Settings too", isOn: $settings.batteryAutomationAutoOpenSettings)
         }
     }
 
-    private var batteryAutomationSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionHeader(title: "BATTERY AUTOMATION")
-
-            Toggle("Enable Low Battery Automation", isOn: $settings.batteryAutomationEnabled)
-                .font(.system(size: 12))
-
-            if settings.batteryAutomationEnabled {
-                SliderRow(title: "Automation Threshold", value: $settings.batteryAutomationThreshold, range: 5...60, unit: "%")
-
-                Toggle("Auto-open Battery Settings", isOn: $settings.batteryAutomationAutoOpenSettings)
-                    .font(.system(size: 12))
-            }
-
-            HStack {
-                Text("Power Save Mode")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundColor(.secondary)
-
-                Spacer()
-
-                Text(settings.powerSaveModeActive ? "Active" : "Inactive")
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundColor(settings.powerSaveModeActive ? .orange : .secondary)
-            }
-        }
+    @ViewBuilder private var intervals: some View {
+        BlockTitle("How often to check")
+        interval("CPU", $settings.cpuPollInterval, 0.5...10, step: 0.5)
+        interval("GPU", $settings.gpuPollInterval, 1...30)
+        interval("Memory", $settings.memoryPollInterval, 1...30)
+        interval("Network", $settings.networkPollInterval, 0.5...10, step: 0.5)
+        interval("Wi-Fi", $settings.wifiPollInterval, 0.5...10, step: 0.5)
+        interval("Disk", $settings.diskPollInterval, 1...60)
+        interval("Processes", $settings.processesPollInterval, 1...30)
+        interval("Battery", $settings.batteryPollInterval, 5...120, step: 5)
     }
 
-    private var diagnosticsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionHeader(title: "DIAGNOSTICS")
-
-            Button("Export Diagnostics Bundle") {
-                DiagnosticsExporter.export(monitors: monitors, historyStore: historyStore, settings: settings)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-
-            if !settings.lastDiagnosticsExportStatus.isEmpty {
-                Text(settings.lastDiagnosticsExportStatus)
-                    .font(.system(size: 10))
-                    .foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
+    private func interval(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>, step: Double = 1) -> some View {
+        SliderRow(title: title, value: value, range: range, step: step) { String(format: $0 == $0.rounded() ? "%.0f s" : "%.1f s", $0) }
     }
 
-    private var updatesSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionHeader(title: "UPDATES")
+    private var intervalValues: [Double] { settings.intervals }
 
-            Toggle("Install Updates Automatically", isOn: $updates.updatesAutomatically)
-                .font(.system(size: 12))
-                .disabled(!updates.isConfigured)
-
-            HStack {
-                Button("Check for Updates…") {
-                    updates.checkForUpdates()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                Spacer()
-
-                Text("Version \(updates.currentVersion)")
-                    .font(.system(size: 11))
-                    .foregroundColor(.secondary)
-            }
-        }
+    @ViewBuilder private var updateBlock: some View {
+        BlockTitle("Updates", note: "Version \(updates.currentVersion)")
+        SwitchRow("Install updates automatically", isOn: $updates.updatesAutomatically).disabled(!updates.isConfigured)
+        Button("Check for updates") { updates.checkForUpdates() }
+            .buttonStyle(PanelButtonStyle(fills: true))
+            .padding(.top, 4)
+            .padding(.bottom, 12)
     }
 
-    private var systemSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionHeader(title: "SYSTEM")
-
-            Toggle("Launch at Login", isOn: $settings.launchAtLogin)
-                .font(.system(size: 12))
-                .onChange(of: settings.launchAtLogin) { _, newValue in
-                    toggleLaunchAtLogin(enabled: newValue)
-                }
-
-            Button("Reset to Defaults") {
+    @ViewBuilder private var app: some View {
+        BlockTitle("This app")
+        SwitchRow("Open when I log in", isOn: Binding { opensAtLogin } set: { setOpensAtLogin($0) })
+        if let loginProblem { SmallNote(loginProblem) }
+        if isResetting {
+            ConfirmCard(
+                question: "Put every setting back?",
+                detail: "Your history stays.",
+                keep: "Cancel",
+                confirm: "Reset settings"
+            ) { isResetting = false } onConfirm: {
+                isResetting = false
                 settings.resetToDefaults()
                 monitors.setPowerSaveMode(false)
                 monitors.restartAll()
             }
-            .buttonStyle(.plain)
-            .foregroundColor(.red)
-            .font(.system(size: 12))
-        }
-    }
-
-    private var divider: some View {
-        Divider().padding(.vertical, 4)
-    }
-
-    private func toggleLaunchAtLogin(enabled: Bool) {
-        if #available(macOS 13.0, *) {
-            do {
-                if enabled {
-                    try SMAppService.mainApp.register()
-                } else {
-                    try SMAppService.mainApp.unregister()
+            .padding(.top, 6)
+        } else {
+            HStack(spacing: 6) {
+                Button("Export diagnostics") {
+                    DiagnosticsExporter.export(monitors: monitors, historyStore: historyStore, settings: settings)
                 }
-            } catch {
-                print("Failed to \(enabled ? "enable" : "disable") launch at login: \(error)")
+                .buttonStyle(PanelButtonStyle(fills: true))
+                Button("Reset settings") { isResetting = true }.buttonStyle(PanelButtonStyle(isDestructive: true, fills: true))
             }
+            .padding(.top, 6)
         }
+        if !settings.lastDiagnosticsExportStatus.isEmpty { SmallNote(settings.lastDiagnosticsExportStatus).padding(.top, 6) }
     }
-}
 
-struct SectionHeader: View {
-    let title: String
-
-    var body: some View {
-        Text(title)
-            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-            .foregroundColor(.secondary)
-            .tracking(0.5)
-    }
-}
-
-struct SliderRow: View {
-    let title: String
-    @Binding var value: Double
-    let range: ClosedRange<Double>
-    let unit: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(title)
-                    .font(.system(size: 12))
-                    .foregroundColor(.primary)
-
-                Spacer()
-
-                Text(String(format: "%.1f%@", value, unit))
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundColor(.secondary)
-            }
-
-            Slider(value: $value, in: range)
+    private func setOpensAtLogin(_ isOn: Bool) {
+        do {
+            if isOn { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            loginProblem = nil
+        } catch {
+            loginProblem = "macOS didn’t allow that. \(error.localizedDescription)"
         }
-    }
-}
-
-private struct HourPickerRow: View {
-    let title: String
-    @Binding var value: Double
-
-    var body: some View {
-        HStack {
-            Text(title)
-                .font(.system(size: 12))
-                .foregroundColor(.primary)
-
-            Spacer()
-
-            Picker(title, selection: Binding(
-                get: { Int(value) },
-                set: { value = Double($0) }
-            )) {
-                ForEach(0..<24, id: \.self) { hour in
-                    Text(String(format: "%02d:00", hour)).tag(hour)
-                }
-            }
-            .frame(width: 110)
-        }
+        opensAtLogin = SMAppService.mainApp.status == .enabled
     }
 }
