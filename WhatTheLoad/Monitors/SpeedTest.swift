@@ -5,20 +5,23 @@ class SpeedTest: ObservableObject {
     @Published var isRunning = false
     @Published var downloadSpeed: Double = 0 // Mbps
     @Published var uploadSpeed: Double = 0 // Mbps
-    @Published var progress: Double = 0
+    @Published var didFail = false
+
+    var hasResult: Bool { downloadSpeed > 0 || uploadSpeed > 0 }
 
     func run() async {
+        guard !isRunning else { return }
         isRunning = true
-        progress = 0
+        didFail = false
+        downloadSpeed = 0
+        uploadSpeed = 0
 
         // Download test
         await testDownload()
-        progress = 0.5
 
         // Upload test
         await testUpload()
-        progress = 1.0
-
+        didFail = !hasResult
         isRunning = false
     }
 

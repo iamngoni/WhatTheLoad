@@ -3,12 +3,14 @@ import Foundation
 @Observable
 class CPUMonitor {
     var current: CPUMetrics?
-    var history: [CPUMetrics] = []
+    var usage = SampleHistory()
+    /// The sensors are read elsewhere; this only passes the latest value on.
+    @ObservationIgnored var temperature: () -> Double? = { nil }
 
     private var timer: Timer?
     private var previousInfo: host_cpu_load_info_data_t?
     private var previousPerCoreTicks: [CPUTicks] = []
-    private var smcReader: SMCReader?
+    @ObservationIgnored private var hasBaseline = false
 
     private struct CPUTicks {
         let user: Int64
@@ -18,10 +20,10 @@ class CPUMonitor {
     }
 
     func start(interval: TimeInterval = 1.0) {
-        smcReader = SMCReader()
         timer?.invalidate()
         previousInfo = nil
         previousPerCoreTicks = []
+        hasBaseline = false
         timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             self?.update()
         }
@@ -37,11 +39,9 @@ class CPUMonitor {
         guard let metrics = fetchMetrics() else { return }
 
         current = metrics
-        history.append(metrics)
-
-        if history.count > 120 {
-            history.removeFirst()
-        }
+        // The first reading has nothing to compare with.
+        if hasBaseline { usage.add(metrics.totalUsage, at: metrics.timestamp) }
+        hasBaseline = true
     }
 
     private func fetchMetrics() -> CPUMetrics? {
@@ -89,9 +89,8 @@ class CPUMonitor {
             timestamp: Date(),
             totalUsage: min(max(resolvedTotalUsage, 0), 100),
             perCoreUsage: perCoreUsage,
-            temperature: fetchTemperature(),
-            frequency: fetchFrequency(),
-            isThrottled: false
+            temperature: temperature(),
+            isThrottled: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
         )
     }
 
@@ -158,14 +157,6 @@ class CPUMonitor {
             return UInt64(max(current, 0))
         }
         return UInt64(current - previous)
-    }
-
-    private func fetchTemperature() -> Double? {
-        return smcReader?.getCPUTemperature()
-    }
-
-    private func fetchFrequency() -> Double? {
-        return nil
     }
 
     private func fallbackPerCoreUsage(totalUsage: Double) -> [Double] {

@@ -1,16 +1,17 @@
 import Foundation
-import Network
+import SystemConfiguration
 
 @Observable
 class NetworkMonitor {
     var current: NetworkMetrics?
-    var history: [NetworkMetrics] = []
+    var download = SampleHistory()
+    var upload = SampleHistory()
 
     private var timer: Timer?
-    private var previousBytesIn: UInt64 = 0
-    private var previousBytesOut: UInt64 = 0
-    private var previousSampleAt: Date?
-    private var pathMonitor: NWPathMonitor?
+    @ObservationIgnored private var previousCounters: [String: (received: UInt32, sent: UInt32)] = [:]
+    @ObservationIgnored private var previousSampleAt: Date?
+    @ObservationIgnored private var connectionNames: [String: String] = [:]
+    private let store = SCDynamicStoreCreate(nil, "WhatTheLoad.NetworkMonitor" as CFString, nil, nil)
     private var cachedActiveConnections = 0
     private var lastConnectionCountRefresh = Date.distantPast
     private var isRefreshingConnections = false
@@ -18,12 +19,8 @@ class NetworkMonitor {
 
     func start(interval: TimeInterval = 1.0) {
         timer?.invalidate()
-        previousBytesIn = 0
-        previousBytesOut = 0
+        previousCounters = [:]
         previousSampleAt = nil
-        pathMonitor = NWPathMonitor()
-        pathMonitor?.start(queue: DispatchQueue.global(qos: .background))
-
         timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             self?.update()
         }
@@ -33,126 +30,94 @@ class NetworkMonitor {
     func stop() {
         timer?.invalidate()
         timer = nil
-        pathMonitor?.cancel()
-        pathMonitor = nil
     }
 
     private func update() {
-        guard let metrics = fetchMetrics() else { return }
-
-        current = metrics
-        history.append(metrics)
-
-        if history.count > 120 {
-            history.removeFirst()
-        }
-    }
-
-    private func fetchMetrics() -> NetworkMetrics? {
         let now = Date()
-        var bytesIn: UInt64 = 0
-        var bytesOut: UInt64 = 0
-        var interfaceName = "en0"
-
-        if let addrs = getifaddrs_wrapper() {
-            var ptr: UnsafeMutablePointer<ifaddrs>? = addrs
-            while let current = ptr {
-                defer { ptr = current.pointee.ifa_next }
-
-                let interface = current.pointee
-                let name = String(cString: interface.ifa_name)
-
-                if name.starts(with: "en"), let data = interface.ifa_data {
-                    let networkData = data.assumingMemoryBound(to: if_data.self).pointee
-                    bytesIn = saturatingAdd(bytesIn, UInt64(networkData.ifi_ibytes))
-                    bytesOut = saturatingAdd(bytesOut, UInt64(networkData.ifi_obytes))
-                    interfaceName = name
-                }
-            }
-            freeifaddrs(addrs)
+        let interfaces = readInterfaces()
+        var received: UInt64 = 0
+        var sent: UInt64 = 0
+        for (name, counters) in interfaces.counters {
+            guard let before = previousCounters[name] else { continue }
+            received += Self.counterDelta(current: counters.received, previous: before.received)
+            sent += Self.counterDelta(current: counters.sent, previous: before.sent)
         }
-
-        let elapsedSeconds: Double
-        if let previousSampleAt {
-            elapsedSeconds = max(now.timeIntervalSince(previousSampleAt), 0.001)
-        } else {
-            elapsedSeconds = 1.0
-        }
-
-        let uploadDelta = counterDelta(current: bytesOut, previous: previousBytesOut)
-        let downloadDelta = counterDelta(current: bytesIn, previous: previousBytesIn)
-        let uploadSpeed = previousSampleAt == nil ? 0 : Double(uploadDelta) / elapsedSeconds
-        let downloadSpeed = previousSampleAt == nil ? 0 : Double(downloadDelta) / elapsedSeconds
-
-        previousBytesIn = bytesIn
-        previousBytesOut = bytesOut
+        let elapsed = previousSampleAt.map { max(now.timeIntervalSince($0), 0.001) }
+        previousCounters = interfaces.counters
         previousSampleAt = now
 
-        return NetworkMetrics(
+        let primary = primaryInterface()
+        let metrics = NetworkMetrics(
             timestamp: now,
-            uploadSpeed: uploadSpeed,
-            downloadSpeed: downloadSpeed,
-            interfaceName: interfaceName,
-            localIP: getLocalIP(),
-            publicIP: nil, // Fetched async
+            uploadSpeed: elapsed.map { Double(sent) / $0 } ?? 0,
+            downloadSpeed: elapsed.map { Double(received) / $0 } ?? 0,
+            connectionName: primary.map(connectionName),
+            interfaceName: primary,
+            localIP: primary.flatMap { interfaces.addresses[$0] },
             activeConnections: getActiveConnections()
         )
-    }
-
-    private func counterDelta(current: UInt64, previous: UInt64) -> UInt64 {
-        guard previous > 0 else { return 0 }
-
-        if current >= previous {
-            return current - previous
+        current = metrics
+        if elapsed != nil {
+            download.add(metrics.downloadSpeed, at: now)
+            upload.add(metrics.uploadSpeed, at: now)
         }
-
-        // Interface counters can reset across reconnects or interface swaps.
-        // Treat as a restart to avoid overflow and unrealistic spikes.
-        return current
     }
 
-    private func saturatingAdd(_ lhs: UInt64, _ rhs: UInt64) -> UInt64 {
-        let (value, overflowed) = lhs.addingReportingOverflow(rhs)
-        return overflowed ? UInt64.max : value
+    /// The counters are 32 bits wide and start again after 4 GB. A difference of
+    /// more than half of that is a reset, such as after reconnecting.
+    static func counterDelta(current: UInt32, previous: UInt32) -> UInt64 {
+        let delta = current &- previous
+        return delta > UInt32.max / 2 ? 0 : UInt64(delta)
     }
 
-    private func getifaddrs_wrapper() -> UnsafeMutablePointer<ifaddrs>? {
-        var addrs: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&addrs) == 0 else { return nil }
-        return addrs
+    private func primaryInterface() -> String? {
+        guard let store, let state = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any] else { return nil }
+        return state["PrimaryInterface"] as? String
     }
 
-    private func getLocalIP() -> String? {
-        var address: String?
-        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+    private func connectionName(for interface: String) -> String {
+        if let known = connectionNames[interface] { return known }
+        for candidate in SCNetworkInterfaceCopyAll() as? [SCNetworkInterface] ?? [] {
+            guard let name = SCNetworkInterfaceGetBSDName(candidate) as String? else { continue }
+            connectionNames[name] = SCNetworkInterfaceGetLocalizedDisplayName(candidate) as String?
+        }
+        let name = connectionNames[interface] ?? (interface.hasPrefix("utun") ? "VPN" : interface)
+        connectionNames[interface] = name
+        return name
+    }
 
-        if getifaddrs(&ifaddr) == 0 {
-            var ptr = ifaddr
-            while ptr != nil {
-                defer { ptr = ptr?.pointee.ifa_next }
+    private func readInterfaces() -> (counters: [String: (received: UInt32, sent: UInt32)], addresses: [String: String]) {
+        var counters: [String: (received: UInt32, sent: UInt32)] = [:]
+        var addresses: [String: String] = [:]
+        var first: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&first) == 0 else { return (counters, addresses) }
+        defer { freeifaddrs(first) }
 
-                let interface = ptr?.pointee
-                let addrFamily = interface?.ifa_addr.pointee.sa_family
-
-                if addrFamily == UInt8(AF_INET) {
-                    let name = String(cString: (interface?.ifa_name)!)
-                    if name == "en0" || name == "en1" {
-                        var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                        getnameinfo(interface?.ifa_addr, socklen_t((interface?.ifa_addr.pointee.sa_len)!),
-                                    &hostname, socklen_t(hostname.count),
-                                    nil, socklen_t(0), NI_NUMERICHOST)
-                        address = String(cString: hostname)
-                    }
+        var next = first
+        while let entry = next?.pointee {
+            next = entry.ifa_next
+            guard let address = entry.ifa_addr else { continue }
+            let name = String(cString: entry.ifa_name)
+            switch Int32(address.pointee.sa_family) {
+            case AF_LINK where name.hasPrefix("en"):
+                if let data = entry.ifa_data?.assumingMemoryBound(to: if_data.self).pointee {
+                    counters[name] = (data.ifi_ibytes, data.ifi_obytes)
                 }
+            case AF_INET where addresses[name] == nil:
+                var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                if getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+                    addresses[name] = String(cString: host)
+                }
+            default:
+                break
             }
-            freeifaddrs(ifaddr)
         }
-        return address
+        return (counters, addresses)
     }
 
     private func getActiveConnections() -> Int {
         let now = Date()
-        if now.timeIntervalSince(lastConnectionCountRefresh) < 5 || isRefreshingConnections {
+        if now.timeIntervalSince(lastConnectionCountRefresh) < 10 || isRefreshingConnections {
             return cachedActiveConnections
         }
 
@@ -202,25 +167,6 @@ class NetworkMonitor {
     }
 
     private func runCommand(_ executable: String, arguments: [String]) -> String? {
-        let process = Process()
-        let pipe = Pipe()
-        let errorPipe = Pipe()
-
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        process.standardOutput = pipe
-        process.standardError = errorPipe
-
-        do {
-            try process.run()
-        } catch {
-            return nil
-        }
-
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-
-        guard process.terminationStatus == 0 else { return nil }
-        return String(data: data, encoding: .utf8)
+        ProcessSampler.run(executable, arguments)
     }
 }

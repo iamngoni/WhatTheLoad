@@ -2,13 +2,14 @@ import SwiftUI
 import AppKit
 import Sentry
 
-class AppDelegate: NSObject, NSApplicationDelegate {
+class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
     private let monitors = MonitorCoordinator.shared
     private let settings = AppSettings.shared
     private let historyStore = HistoryStore.shared
     private let updates = UpdateCoordinator.shared
+    private let panel = PanelState()
     private var menuBarController: MenuBarController!
     private var alertRulesEngine: AlertRulesEngine?
     private var lowBatteryAlertTimer: Timer?
@@ -17,6 +18,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var batterySettingsOpenedAt: Date?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Tests bring their own data and must not touch the real history.
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+
         SentrySDK.start { options in
             options.dsn = "https://35ac070adb331566ef6c6b66d6ac5768@o1107818.ingest.us.sentry.io/4511069877960709"
             options.tracesSampleRate = 0.2
@@ -49,10 +53,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Create popover
         popover = NSPopover()
-        popover.contentSize = NSSize(width: 360, height: 520)
+        popover.contentSize = Theme.panelSize
+        popover.delegate = self
         popover.behavior = .transient
         popover.contentViewController = NSHostingController(
-            rootView: DashboardView(monitors: monitors, historyStore: historyStore)
+            rootView: DashboardView(monitors: monitors, historyStore: historyStore, state: panel)
         )
 
         startUpdates()
@@ -69,6 +74,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        guard menuBarController != nil else { return }
         alertRulesEngine?.stop()
         alertRulesEngine = nil
         lowBatteryAlertTimer?.invalidate()
@@ -103,8 +109,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if popover.isShown {
             popover.performClose(nil)
         } else {
+            panel.isVisible = true
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            popover.contentViewController?.view.window?.makeKey()
         }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        panel.isVisible = false
     }
 
     private func statusMenu() -> NSMenu {
@@ -118,6 +130,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             withTitle: "Check for Updates…",
             action: #selector(checkForUpdates),
             keyEquivalent: ""
+        )
+        menu.addItem(
+            withTitle: "Settings…",
+            action: #selector(openSettingsFromMenu),
+            keyEquivalent: ","
         )
         menu.addItem(.separator())
         menu.addItem(
@@ -133,6 +150,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if !popover.isShown {
             togglePopover()
         }
+    }
+
+    @objc private func openSettingsFromMenu() {
+        panel.section = .settings
+        openDashboardFromMenu()
     }
 
     @objc private func checkForUpdates() {
@@ -203,7 +225,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private func evaluateBatteryAutomation() {
         guard settings.batteryAutomationEnabled else {
             if settings.powerSaveModeActive {
-                setPowerSaveMode(false, reason: "Low battery automation disabled.")
+                setPowerSaveMode(false, reason: "You switched it off.")
             }
             return
         }
@@ -219,12 +241,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             metrics.chargePercent >= (threshold + 5)
 
         if shouldEnable && !settings.powerSaveModeActive {
-            setPowerSaveMode(true, reason: String(format: "Battery reached %.0f%%.", metrics.chargePercent))
+            setPowerSaveMode(true, reason: String(format: "The battery reached %.0f%%.", metrics.chargePercent))
             if settings.batteryAutomationAutoOpenSettings {
                 openBatterySettingsIfNeeded()
             }
         } else if shouldDisable && settings.powerSaveModeActive {
-            setPowerSaveMode(false, reason: "Battery state recovered.")
+            setPowerSaveMode(false, reason: "The battery is charging or full enough.")
         }
     }
 
@@ -234,7 +256,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         historyStore.recordEvent(TimelineEvent(
             severity: .info,
             category: .battery,
-            title: enabled ? "Power Save Mode Enabled" : "Power Save Mode Disabled",
+            title: enabled ? "Checking less often" : "Checking as usual again",
             message: reason
         ))
     }
@@ -246,17 +268,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
         batterySettingsOpenedAt = now
 
-        let urls = [
-            "x-apple.systempreferences:com.apple.preference.battery",
-            "x-apple.systempreferences:com.apple.Battery-Settings.extension"
-        ]
-
-        for rawURL in urls {
-            guard let url = URL(string: rawURL) else { continue }
-            if NSWorkspace.shared.open(url) {
-                return
-            }
-        }
+        SystemSettings.open(.battery)
     }
 
     private func showLowBatteryAlert(metrics: BatteryMetrics, threshold: Double) {

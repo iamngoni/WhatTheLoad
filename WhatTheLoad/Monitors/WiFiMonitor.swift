@@ -8,7 +8,7 @@ import AppKit
 @Observable
 final class WiFiMonitor {
     var current: WiFiMetrics?
-    var history: [WiFiMetrics] = []
+    private(set) var incidentSince: Date?
     var locationAuthorizationStatus: CLAuthorizationStatus = .notDetermined
     var didAttemptLocationPermissionRequest = false
 
@@ -21,6 +21,9 @@ final class WiFiMonitor {
     private var dynamicStore: SCDynamicStore?
     private var currentRouterIP: String = "192.168.1.1"
     private var cachedDNSLookupTime: Double?
+    private var isDNSFailing = false
+    @ObservationIgnored private var isMeasuringDNS = false
+    @ObservationIgnored private var lastDNSLookupAt = Date.distantPast
     private let dnsQueue = DispatchQueue(label: "WhatTheLoad.WiFiMonitor.DNS", qos: .utility)
 
     init() {
@@ -67,6 +70,7 @@ final class WiFiMonitor {
     }
 
     func refresh() {
+        lastDNSLookupAt = .distantPast
         update()
     }
 
@@ -124,18 +128,21 @@ final class WiFiMonitor {
     private func update() {
         let routerIP = getRouterIP()
         refreshRouterPingEngineIfNeeded(routerIP: routerIP)
-        guard let metrics = fetchMetrics(routerIP: routerIP) else { return }
+        current = fetchMetrics(routerIP: routerIP)
+        measureDNSLookupIfNeeded()
+    }
 
-        current = metrics
-        history.append(metrics)
-
-        if history.count > 120 {
-            history.removeFirst()
-        }
-
-        // Refresh DNS lookup asynchronously for next tick
+    private func measureDNSLookupIfNeeded() {
+        guard !isMeasuringDNS, Date().timeIntervalSince(lastDNSLookupAt) > 10 else { return }
+        isMeasuringDNS = true
+        lastDNSLookupAt = Date()
         dnsQueue.async { [weak self] in
-            self?.cachedDNSLookupTime = self?.measureDNSLookup()
+            let time = Self.measureDNSLookup()
+            DispatchQueue.main.async {
+                self?.cachedDNSLookupTime = time
+                self?.isDNSFailing = time == nil
+                self?.isMeasuringDNS = false
+            }
         }
     }
 
@@ -150,85 +157,43 @@ final class WiFiMonitor {
         }
     }
 
-    private func fetchMetrics(routerIP: String?) -> WiFiMetrics? {
-        let dnsServer = getDNSServer()
+    private func fetchMetrics(routerIP: String?) -> WiFiMetrics {
+        let interface = client.interface()
+        let router = routerIP == nil ? nil : routerPingEngine?.quality
+        let internet = internetPingEngine?.quality
+        let band: WiFiBand? = switch interface?.wlanChannel()?.channelBand {
+        case .band2GHz: .band2_4GHz
+        case .band5GHz: .band5GHz
+        case .band6GHz: .band6GHz
+        default: nil
+        }
 
-        guard let interface = client.interface() else {
-            return WiFiMetrics(
+        func metrics(incident: NetworkIncident?) -> WiFiMetrics {
+            WiFiMetrics(
                 timestamp: Date(),
-                ssid: nil,
+                ssid: interface?.ssid(),
                 routerIP: routerIP,
-                band: nil,
-                linkRate: nil,
-                signalStrength: nil,
-                noiseFloor: nil,
-                routerPing: nil,
-                routerJitter: nil,
-                routerPacketLoss: nil,
-                internetPing: nil,
-                internetJitter: nil,
-                internetPacketLoss: nil,
-                dnsLookupTime: nil,
-                dnsServer: dnsServer,
-                incident: nil
+                band: band,
+                linkRate: interface?.transmitRate(),
+                signalStrength: band == nil ? nil : interface?.rssiValue(),
+                noiseFloor: band == nil ? nil : interface?.noiseMeasurement(),
+                routerPing: router?.ping,
+                routerJitter: router?.jitter,
+                routerPacketLoss: router?.loss,
+                internetPing: internet?.ping,
+                internetJitter: internet?.jitter,
+                internetPacketLoss: internet?.loss,
+                isRouterReachable: router?.isReachable,
+                isInternetReachable: internet?.isReachable,
+                dnsLookupTime: cachedDNSLookupTime,
+                dnsServer: getDNSServer(),
+                isDNSFailing: isDNSFailing,
+                incident: incident
             )
         }
-
-        let ssid = interface.ssid()
-
-        let band: WiFiBand?
-        if let channel = interface.wlanChannel() {
-            switch channel.channelBand {
-            case .band2GHz: band = .band2_4GHz
-            case .band5GHz: band = .band5GHz
-            case .band6GHz: band = .band6GHz
-            default: band = nil
-            }
-        } else {
-            band = nil
-        }
-
-        let metrics = WiFiMetrics(
-            timestamp: Date(),
-            ssid: ssid,
-            routerIP: routerIP,
-            band: band,
-            linkRate: Double(interface.transmitRate()),
-            signalStrength: interface.rssiValue(),
-            noiseFloor: interface.noiseMeasurement(),
-            routerPing: routerPingEngine?.currentPing,
-            routerJitter: routerPingEngine?.jitter,
-            routerPacketLoss: routerPingEngine?.packetLoss,
-            internetPing: internetPingEngine?.currentPing,
-            internetJitter: internetPingEngine?.jitter,
-            internetPacketLoss: internetPingEngine?.packetLoss,
-            dnsLookupTime: cachedDNSLookupTime,
-            dnsServer: dnsServer,
-            incident: nil
-        )
-        return withIncident(metrics)
-    }
-
-    private func withIncident(_ metrics: WiFiMetrics) -> WiFiMetrics {
-        let incident = NetworkIncidentAnalyzer.detect(from: metrics)
-        return WiFiMetrics(
-            timestamp: metrics.timestamp,
-            ssid: metrics.ssid,
-            routerIP: metrics.routerIP,
-            band: metrics.band,
-            linkRate: metrics.linkRate,
-            signalStrength: metrics.signalStrength,
-            noiseFloor: metrics.noiseFloor,
-            routerPing: metrics.routerPing,
-            routerJitter: metrics.routerJitter,
-            routerPacketLoss: metrics.routerPacketLoss,
-            internetPing: metrics.internetPing,
-            internetJitter: metrics.internetJitter,
-            internetPacketLoss: metrics.internetPacketLoss,
-            dnsLookupTime: metrics.dnsLookupTime,
-            dnsServer: metrics.dnsServer,
-            incident: incident
-        )
+        let incident = NetworkIncidentAnalyzer.detect(from: metrics(incident: nil))
+        if incident?.type != current?.incident?.type { incidentSince = incident == nil ? nil : Date() }
+        return metrics(incident: incident)
     }
 
     private func refreshRouterPingEngineIfNeeded(routerIP: String?) {
@@ -267,7 +232,7 @@ final class WiFiMonitor {
     }
 
 
-    private func measureDNSLookup() -> Double? {
+    private nonisolated static func measureDNSLookup() -> Double? {
         let start = Date()
         var result: UnsafeMutablePointer<addrinfo>?
         let status = getaddrinfo("google.com", nil, nil, &result)

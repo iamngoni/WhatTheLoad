@@ -17,65 +17,39 @@ enum NetworkIncidentAnalyzer {
     static func detect(from wifi: WiFiMetrics?) -> NetworkIncident? {
         guard let wifi else { return nil }
 
-        if isGatewayUnreachable(wifi) {
-            return NetworkIncident(
-                type: .gatewayUnreachable,
-                title: "Gateway Unreachable",
-                hint: "Router is not responding. Check Wi-Fi signal/router power."
-            )
-        }
-
-        if isInternetOutage(wifi) {
+        if wifi.isInternetReachable == false {
+            // Some routers never answer on the port that is tried, so a silent
+            // router only counts when the internet is gone as well.
+            if wifi.isRouterReachable == false {
+                return NetworkIncident(
+                    type: .gatewayUnreachable,
+                    title: "The router isn’t answering",
+                    hint: "Check that the router has power, and that you are close enough to it."
+                )
+            }
+            guard wifi.routerIP != nil else { return nil }
             return NetworkIncident(
                 type: .internetOutage,
-                title: "Internet Outage",
-                hint: "Router is reachable but upstream internet is failing."
+                title: "The internet is down, but your router is fine",
+                hint: "Restart the router, or ask your provider if there is an outage."
             )
         }
-
-        if isDNSFailure(wifi) {
+        if wifi.isInternetReachable == true, wifi.isDNSFailing {
             return NetworkIncident(
                 type: .dnsFailure,
-                title: "DNS Failure",
-                hint: "Connectivity is up but DNS lookups are failing."
+                title: "Websites can’t be found",
+                hint: "The internet answers, but the name server doesn’t. Try another DNS server in Network settings."
             )
         }
-
-        if isUnstableLink(wifi) {
+        let loss = wifi.internetPacketLoss ?? 0
+        let jitter = wifi.internetJitter ?? 0
+        if loss >= 5 || jitter >= 60 {
             return NetworkIncident(
                 type: .unstableLink,
-                title: "Unstable Link",
-                hint: "High jitter/packet loss detected. Calls and streaming may stutter."
+                title: "The connection stutters",
+                hint: "Calls and video may break up. Moving closer to the router often helps."
             )
         }
-
         return nil
-    }
-
-    private static func isGatewayUnreachable(_ wifi: WiFiMetrics) -> Bool {
-        let routerLoss = wifi.routerPacketLoss ?? 0
-        if routerLoss >= 80 { return true }
-        return wifi.routerPing == nil && wifi.routerIP != nil && hasRadioConnection(wifi)
-    }
-
-    private static func isInternetOutage(_ wifi: WiFiMetrics) -> Bool {
-        let routerHealthy = (wifi.routerPacketLoss ?? 100) < 30 || (wifi.routerPing ?? 0) > 0
-        let internetBad = (wifi.internetPacketLoss ?? 0) >= 80 || wifi.internetPing == nil
-        return routerHealthy && internetBad
-    }
-
-    private static func isDNSFailure(_ wifi: WiFiMetrics) -> Bool {
-        let internetHealthy = (wifi.internetPacketLoss ?? 100) < 20 || (wifi.internetPing ?? 0) > 0
-        return internetHealthy && wifi.dnsLookupTime == nil
-    }
-
-    private static func isUnstableLink(_ wifi: WiFiMetrics) -> Bool {
-        let loss = max(wifi.routerPacketLoss ?? 0, wifi.internetPacketLoss ?? 0)
-        let jitter = max(wifi.routerJitter ?? 0, wifi.internetJitter ?? 0)
-        return loss >= 2 || jitter >= 30
-    }
-
-    private static func hasRadioConnection(_ wifi: WiFiMetrics) -> Bool {
-        wifi.band != nil || (wifi.linkRate ?? 0) > 0 || wifi.signalStrength != nil
     }
 }

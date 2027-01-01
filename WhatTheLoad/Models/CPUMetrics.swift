@@ -5,6 +5,5 @@ struct CPUMetrics {
     let totalUsage: Double
     let perCoreUsage: [Double]
     let temperature: Double?
-    let frequency: Double?
     let isThrottled: Bool
 }

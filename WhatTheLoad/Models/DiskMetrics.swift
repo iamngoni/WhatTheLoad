@@ -24,10 +24,19 @@ enum DiskCleanupCategoryKey: String, CaseIterable, Codable, Identifiable {
 
     var title: String {
         switch self {
-        case .caches: return "Caches"
+        case .caches: return "App caches"
         case .logs: return "Logs"
-        case .derivedData: return "Xcode DerivedData"
-        case .browserCaches: return "Browser Caches"
+        case .derivedData: return "Xcode build files"
+        case .browserCaches: return "Browser caches"
+        }
+    }
+
+    var consequence: String {
+        switch self {
+        case .caches: return "Apps make them again when they need them. Some may start slower the first time."
+        case .logs: return "Old notes that apps keep about themselves. Only useful when something went wrong."
+        case .derivedData: return "Xcode makes them again. Your next build will take longer."
+        case .browserCaches: return "Sites load a little slower the first time. Bookmarks, passwords and history stay."
         }
     }
 }
@@ -47,7 +56,6 @@ struct VolumeInfo {
     let total: UInt64
     let used: UInt64
     let free: UInt64
-    let smartStatus: SMARTStatus?
 }
 
 enum SMARTStatus {

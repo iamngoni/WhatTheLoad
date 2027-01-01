@@ -3,7 +3,8 @@ import Foundation
 @Observable
 class MemoryMonitor {
     var current: MemoryMetrics?
-    var history: [MemoryMetrics] = []
+    /// Bytes in use.
+    var usage = SampleHistory()
 
     private var timer: Timer?
     private let totalMemory: UInt64 = {
@@ -30,11 +31,7 @@ class MemoryMonitor {
         guard let metrics = fetchMetrics() else { return }
 
         current = metrics
-        history.append(metrics)
-
-        if history.count > 120 {
-            history.removeFirst()
-        }
+        usage.add(Double(metrics.used), at: metrics.timestamp)
     }
 
     private func fetchMetrics() -> MemoryMetrics? {
@@ -50,34 +47,35 @@ class MemoryMonitor {
         guard result == KERN_SUCCESS else { return nil }
 
         let pageSize = UInt64(vm_kernel_page_size)
-        let active = UInt64(stats.active_count) * pageSize
-        let inactive = UInt64(stats.inactive_count) * pageSize
-        let wired = UInt64(stats.wire_count) * pageSize
-        let compressed = UInt64(stats.compressor_page_count) * pageSize
-        let free = UInt64(stats.free_count) * pageSize
-
-        let used = active + inactive
-
-        let pressure: MemoryPressure
-        let usedPercentage = Double(used + wired) / Double(totalMemory)
-        if usedPercentage > 0.9 {
-            pressure = .critical
-        } else if usedPercentage > 0.7 {
-            pressure = .warning
-        } else {
-            pressure = .normal
-        }
+        let appPages = Int64(stats.internal_page_count) - Int64(stats.purgeable_count)
 
         return MemoryMetrics(
             timestamp: Date(),
-            used: used,
-            wired: wired,
-            compressed: compressed,
-            free: free,
+            apps: UInt64(max(0, appPages)) * pageSize,
+            wired: UInt64(stats.wire_count) * pageSize,
+            compressed: UInt64(stats.compressor_page_count) * pageSize,
             total: totalMemory,
-            pressure: pressure,
-            swapUsed: UInt64(stats.swapins) * pageSize,
-            swapTotal: UInt64(stats.swapins + stats.swapouts) * pageSize
+            pressure: readPressure(),
+            swapUsed: readSwapUsed()
         )
+    }
+
+    /// The same level that Activity Monitor's pressure graph follows.
+    private func readPressure() -> MemoryPressure {
+        var level: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        guard sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0) == 0 else { return .normal }
+        switch level {
+        case 4: return .critical
+        case 2: return .warning
+        default: return .normal
+        }
+    }
+
+    private func readSwapUsed() -> UInt64 {
+        var swap = xsw_usage()
+        var size = MemoryLayout<xsw_usage>.size
+        guard sysctlbyname("vm.swapusage", &swap, &size, nil, 0) == 0 else { return 0 }
+        return swap.xsu_used
     }
 }

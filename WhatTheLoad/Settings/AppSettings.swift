@@ -4,6 +4,7 @@ import Combine
 
 enum MenuBarItem: String, CaseIterable, Identifiable {
     case cpu
+    case gpu
     case memory
     case network
     case disk
@@ -14,6 +15,7 @@ enum MenuBarItem: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .cpu: return "CPU"
+        case .gpu: return "GPU"
         case .memory: return "Memory"
         case .network: return "Network"
         case .disk: return "Disk"
@@ -24,6 +26,7 @@ enum MenuBarItem: String, CaseIterable, Identifiable {
     var symbolName: String {
         switch self {
         case .cpu: return "cpu"
+        case .gpu: return "display"
         case .memory: return "memorychip"
         case .network: return "arrow.up.arrow.down"
         case .disk: return "internaldrive"
@@ -36,6 +39,7 @@ class AppSettings: ObservableObject {
     static let shared = AppSettings()
 
     @AppStorage("cpuPollInterval") var cpuPollInterval: Double = 1.0
+    @AppStorage("gpuPollInterval") var gpuPollInterval: Double = 2.0
     @AppStorage("memoryPollInterval") var memoryPollInterval: Double = 2.0
     @AppStorage("networkPollInterval") var networkPollInterval: Double = 1.0
     @AppStorage("wifiPollInterval") var wifiPollInterval: Double = 1.0
@@ -45,6 +49,10 @@ class AppSettings: ObservableObject {
 
     @AppStorage("menuBarItems") var menuBarItemsRaw: String = "network,battery"
 
+    var intervals: [Double] {
+        [cpuPollInterval, gpuPollInterval, memoryPollInterval, networkPollInterval, wifiPollInterval, diskPollInterval, processesPollInterval, batteryPollInterval]
+    }
+
     var menuBarItems: [MenuBarItem] {
         get {
             menuBarItemsRaw.split(separator: ",").compactMap { MenuBarItem(rawValue: String($0)) }
@@ -53,8 +61,6 @@ class AppSettings: ObservableObject {
             menuBarItemsRaw = newValue.prefix(3).map(\.rawValue).joined(separator: ",")
         }
     }
-
-    @AppStorage("launchAtLogin") var launchAtLogin: Bool = false
 
     @AppStorage("alertsEnabled") var alertsEnabled: Bool = true
     @AppStorage("alertPopupsEnabled") var alertPopupsEnabled: Bool = false
@@ -78,6 +84,7 @@ class AppSettings: ObservableObject {
 
     func resetToDefaults() {
         cpuPollInterval = 1.0
+        gpuPollInterval = 2.0
         memoryPollInterval = 2.0
         networkPollInterval = 1.0
         wifiPollInterval = 1.0
@@ -87,7 +94,6 @@ class AppSettings: ObservableObject {
 
         menuBarItemsRaw = "network,battery"
 
-        launchAtLogin = false
         alertsEnabled = true
         alertPopupsEnabled = false
         alertsCooldownMinutes = 10.0
