@@ -6,6 +6,7 @@ struct SettingsView: View {
     let historyStore: HistoryStore
 
     @ObservedObject private var settings = AppSettings.shared
+    @ObservedObject private var updates = UpdateCoordinator.shared
     @Environment(\.dismiss) var dismiss
 
     init(
@@ -45,6 +46,8 @@ struct SettingsView: View {
                     batteryAutomationSection
                     divider
                     diagnosticsSection
+                    divider
+                    updatesSection
                     divider
                     systemSection
                 }
@@ -192,6 +195,30 @@ struct SettingsView: View {
                     .font(.system(size: 10))
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var updatesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeader(title: "UPDATES")
+
+            Toggle("Install Updates Automatically", isOn: $updates.updatesAutomatically)
+                .font(.system(size: 12))
+                .disabled(!updates.isConfigured)
+
+            HStack {
+                Button("Check for Updates…") {
+                    updates.checkForUpdates()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Spacer()
+
+                Text("Version \(updates.currentVersion)")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
             }
         }
     }

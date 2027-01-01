@@ -1,0 +1,14 @@
+cask "whattheload" do
+  version "__VERSION__"
+  sha256 "__SHA256__"
+
+  url "https://github.com/iamngoni/WhatTheLoad/releases/download/v#{version}/WhatTheLoad-#{version}.dmg"
+  name "WhatTheLoad"
+  desc "Menu bar system monitor and diagnostics"
+  homepage "https://github.com/iamngoni/WhatTheLoad"
+
+  auto_updates true
+  depends_on macos: ">= :tahoe"
+
+  app "WhatTheLoad.app"
+end

@@ -29,6 +29,7 @@ Carthage/Build/
 
 # Build products
 build/
+dist/
 *.app
 *.dmg
 

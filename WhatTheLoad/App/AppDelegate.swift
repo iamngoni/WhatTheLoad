@@ -8,6 +8,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private let monitors = MonitorCoordinator.shared
     private let settings = AppSettings.shared
     private let historyStore = HistoryStore.shared
+    private let updates = UpdateCoordinator.shared
     private var menuBarController: MenuBarController!
     private var alertRulesEngine: AlertRulesEngine?
     private var lowBatteryAlertTimer: Timer?
@@ -53,6 +54,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         popover.contentViewController = NSHostingController(
             rootView: DashboardView(monitors: monitors, historyStore: historyStore)
         )
+
+        startUpdates()
+    }
+
+    private func startUpdates() {
+        updates.canInstall = { [weak self] in
+            guard let self else { return false }
+            return !self.popover.isShown
+                && NSApp.modalWindow == nil
+                && !self.monitors.disk.isCleaningUpSpace
+        }
+        updates.start()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -101,6 +114,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             action: #selector(openDashboardFromMenu),
             keyEquivalent: ""
         )
+        menu.addItem(
+            withTitle: "Check for Updates…",
+            action: #selector(checkForUpdates),
+            keyEquivalent: ""
+        )
         menu.addItem(.separator())
         menu.addItem(
             withTitle: "Quit WhatTheLoad",
@@ -115,6 +133,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if !popover.isShown {
             togglePopover()
         }
+    }
+
+    @objc private func checkForUpdates() {
+        updates.checkForUpdates()
     }
 
     @objc private func quitApplication() {
