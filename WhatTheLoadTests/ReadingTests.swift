@@ -58,6 +58,8 @@ final class ReadingTests: XCTestCase {
         let steady = PingEngine.quality(of: Array(repeating: [20, 22], count: 6).flatMap { $0 })
         XCTAssertNil(PingEngine.quality(of: [20, nil, 22, 20]).loss, "Too early to tell")
         XCTAssertEqual(steady, .init(ping: 22, jitter: 2, loss: 0, isReachable: true))
+        let hiccup = PingEngine.quality(of: Array(repeating: 20, count: 15) + [800] + Array(repeating: 20, count: 15))
+        XCTAssertLessThan(hiccup.jitter!, 1)
         let gone = PingEngine.quality(of: [20, nil, nil, nil, nil, nil])
         XCTAssertNil(gone.ping)
         XCTAssertEqual(gone.isReachable, false)

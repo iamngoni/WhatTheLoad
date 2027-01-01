@@ -93,12 +93,18 @@ nonisolated final class PingEngine: @unchecked Sendable {
         queue.asyncAfter(deadline: .now() + Self.pause) { [weak self] in self?.connect() }
     }
 
+    private static func middle(of values: [Double]) -> Double? {
+        values.isEmpty ? nil : values.sorted()[values.count / 2]
+    }
+
     static func quality(of results: [Double?]) -> Quality {
         let answers = results.compactMap { $0 }
         let recent = results.suffix(5)
-        let steps = zip(answers, answers.dropFirst()).map { abs($1 - $0) }.suffix(30)
+        // A single hiccup, as Wi-Fi has now and then, doesn't make a connection shaky.
+        let latest = zip(answers, answers.dropFirst()).map { abs($1 - $0) }.suffix(30).sorted()
+        let steps = latest.dropLast(latest.count / 10)
         return Quality(
-            ping: results.last.flatMap { $0 } ?? (recent.contains { $0 != nil } ? answers.last : nil),
+            ping: middle(of: recent.compactMap { $0 }),
             jitter: results.count < enough || steps.isEmpty ? nil : steps.reduce(0, +) / Double(steps.count),
             loss: results.count < enough ? nil : Double(results.count - answers.count) / Double(results.count) * 100,
             isReachable: results.count < 3 ? nil : recent.contains { $0 != nil }

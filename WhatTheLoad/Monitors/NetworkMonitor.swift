@@ -6,16 +6,13 @@ class NetworkMonitor {
     var current: NetworkMetrics?
     var download = SampleHistory()
     var upload = SampleHistory()
+    var openConnections: Int?
 
     private var timer: Timer?
     @ObservationIgnored private var previousCounters: [String: (received: UInt32, sent: UInt32)] = [:]
     @ObservationIgnored private var previousSampleAt: Date?
     @ObservationIgnored private var connectionNames: [String: String] = [:]
     private let store = SCDynamicStoreCreate(nil, "WhatTheLoad.NetworkMonitor" as CFString, nil, nil)
-    private var cachedActiveConnections = 0
-    private var lastConnectionCountRefresh = Date.distantPast
-    private var isRefreshingConnections = false
-    private let connectionQueue = DispatchQueue(label: "WhatTheLoad.NetworkMonitor.Connections", qos: .utility)
 
     func start(interval: TimeInterval = 1.0) {
         timer?.invalidate()
@@ -53,8 +50,7 @@ class NetworkMonitor {
             downloadSpeed: elapsed.map { Double(received) / $0 } ?? 0,
             connectionName: primary.map(connectionName),
             interfaceName: primary,
-            localIP: primary.flatMap { interfaces.addresses[$0] },
-            activeConnections: getActiveConnections()
+            localIP: primary.flatMap { interfaces.addresses[$0] }
         )
         current = metrics
         if elapsed != nil {
@@ -115,58 +111,12 @@ class NetworkMonitor {
         return (counters, addresses)
     }
 
-    private func getActiveConnections() -> Int {
-        let now = Date()
-        if now.timeIntervalSince(lastConnectionCountRefresh) < 10 || isRefreshingConnections {
-            return cachedActiveConnections
-        }
-
-        lastConnectionCountRefresh = now
-        isRefreshingConnections = true
-        connectionQueue.async { [weak self] in
-            guard let self else { return }
-            if let count = self.fetchActiveConnectionsViaNetstat() {
-                DispatchQueue.main.async {
-                    self.cachedActiveConnections = count
-                }
-            }
-            DispatchQueue.main.async {
-                self.isRefreshingConnections = false
-            }
-        }
-        return cachedActiveConnections
-    }
-
-    private func fetchActiveConnectionsViaNetstat() -> Int? {
-        let tcpOutput = runCommand("/usr/sbin/netstat", arguments: ["-an", "-p", "tcp"]) ?? ""
-        let udpOutput = runCommand("/usr/sbin/netstat", arguments: ["-an", "-p", "udp"]) ?? ""
-
-        guard !tcpOutput.isEmpty || !udpOutput.isEmpty else { return nil }
-
-        let tcpCount = tcpOutput
-            .split(whereSeparator: \.isNewline)
-            .filter { line in
-                let text = line.trimmingCharacters(in: .whitespaces)
-                guard text.hasPrefix("tcp") else { return false }
-
-                let cols = text.split(whereSeparator: \.isWhitespace)
-                guard let state = cols.last.map(String.init) else { return false }
-                return state != "LISTEN" && state != "CLOSED"
-            }
-            .count
-
-        let udpCount = udpOutput
-            .split(whereSeparator: \.isNewline)
-            .filter { line in
-                let text = line.trimmingCharacters(in: .whitespaces)
-                return text.hasPrefix("udp")
-            }
-            .count
-
-        return tcpCount + udpCount
-    }
-
-    private func runCommand(_ executable: String, arguments: [String]) -> String? {
-        ProcessSampler.run(executable, arguments)
+    /// Only counted when somebody looks, because it goes through every open file.
+    func countOpenConnections() async {
+        openConnections = await Task.detached(priority: .utility) {
+            // netstat comes back empty for apps, so ask for the files of this user.
+            ProcessSampler.run("/usr/sbin/lsof", ["-nP", "-iTCP", "-sTCP:ESTABLISHED"])?
+                .split(whereSeparator: \.isNewline).dropFirst().count
+        }.value
     }
 }

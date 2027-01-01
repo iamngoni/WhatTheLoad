@@ -25,6 +25,7 @@ nonisolated final class SensorReader {
     private var cpuKeys: [UInt32] = []
     private var gpuKeys: [UInt32] = []
     private var hasSystemPower = false
+    private var hasBatteryTemperature = false
 
     init() {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
@@ -45,7 +46,8 @@ nonisolated final class SensorReader {
         SensorReadings(
             cpuTemperature: averageTemperature(cpuKeys),
             gpuTemperature: averageTemperature(gpuKeys),
-            systemPower: hasSystemPower ? value(Self.code("PSTR")).flatMap { $0 > 0 && $0 < 1000 ? $0 : nil } : nil
+            systemPower: hasSystemPower ? value(Self.code("PSTR")).flatMap { $0 > 0 && $0 < 1000 ? $0 : nil } : nil,
+            batteryTemperature: hasBatteryTemperature ? averageTemperature([Self.code("TB0T")]) : nil
         )
     }
 
@@ -71,7 +73,9 @@ nonisolated final class SensorReader {
             switch key >> 16 {
             case Self.code("Tp"), Self.code("Te"): if isFloat(key) { cpu.append(key) }
             case Self.code("Tg"): if isFloat(key) { gpu.append(key) }
-            default: if key == Self.code("PSTR") { hasSystemPower = isFloat(key) }
+            case Self.code("TB"): if key == Self.code("TB0T") { hasBatteryTemperature = isFloat(key) }
+            case Self.code("PS"): if key == Self.code("PSTR") { hasSystemPower = isFloat(key) }
+            default: break
             }
         }
         cpuKeys = Self.spread(cpu.filter { value($0).map(Self.isPlausible) ?? false }, 16)

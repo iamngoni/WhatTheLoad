@@ -8,5 +8,4 @@ struct NetworkMetrics {
     let connectionName: String?
     let interfaceName: String?
     let localIP: String?
-    let activeConnections: Int
 }

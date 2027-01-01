@@ -74,13 +74,19 @@ struct NetworkSection: View {
                 ValueRow(label: "Connected by", value: "Nothing")
             }
             if let address = network?.localIP { ValueRow(label: "Address on this network", value: address) }
-            ValueRow(label: "Open connections", value: (network?.activeConnections ?? 0).formatted())
+            if let count = monitors.network.openConnections { ValueRow(label: "Open connections", value: count.formatted()) }
 
             if incident == nil, let wifi, wifi.isInternetReachable != nil {
                 BlockTitle("Quality").padding(.top, 8)
                 ValueRow(label: "Internet answers in", value: wifi.internetPing.map(Format.milliseconds) ?? "—")
                 ValueRow(label: "Lost packets", value: wifi.internetPacketLoss.map(Format.percent) ?? "—")
                 ValueRow(label: "Time to find a site", value: wifi.dnsLookupTime.map(Format.milliseconds) ?? "—")
+            }
+        }
+        .task {
+            while !Task.isCancelled {
+                await monitors.network.countOpenConnections()
+                try? await Task.sleep(for: .seconds(10))
             }
         }
     }

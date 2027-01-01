@@ -72,7 +72,7 @@ struct BatterySection: View {
         if let watts = battery.powerDraw, watts > 0 {
             facts.append(Fact(value: Format.watts(watts), label: battery.isCharging ? "Charging with" : "Using now"))
         }
-        if let temperature = battery.temperature {
+        if let temperature = battery.temperature ?? monitors.gpu.sensors.batteryTemperature {
             facts.append(Fact(value: Format.temperature(temperature), label: "Temperature"))
         }
         return facts

@@ -76,8 +76,9 @@ enum Sample {
         )
         monitors.network.current = NetworkMetrics(
             timestamp: now, uploadSpeed: 410_000, downloadSpeed: 4_200_000, connectionName: "Wi-Fi",
-            interfaceName: "en0", localIP: "192.168.1.24", activeConnections: 84
+            interfaceName: "en0", localIP: "192.168.1.24"
         )
+        monitors.network.openConnections = 84
         monitors.wifi.current = wifi()
         monitors.disk.current = DiskMetrics(timestamp: now, volumes: [
             VolumeInfo(name: "Macintosh HD", path: "/", total: 994_000_000_000, used: 782_000_000_000, free: 212_000_000_000),

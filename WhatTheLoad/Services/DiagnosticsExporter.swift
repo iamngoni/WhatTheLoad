@@ -74,7 +74,7 @@ enum DiagnosticsExporter {
                 "upload": network?.uploadSpeed as Any,
                 "interface": network?.interfaceName as Any,
                 "localIP": network?.localIP as Any,
-                "activeConnections": network?.activeConnections as Any
+                "activeConnections": monitors.network.openConnections as Any
             ],
             "wifi": [
                 "ssid": wifi?.ssid as Any,

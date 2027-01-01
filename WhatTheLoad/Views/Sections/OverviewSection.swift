@@ -61,7 +61,7 @@ struct OverviewSection: View {
             OverviewRow(section: .memory, state: state) {
                 if let memory = monitors.memory.current {
                     SplitBar(parts: memoryParts(memory, names: names))
-                }
+                } else { Color.clear }
             } value: {
                 if let memory = monitors.memory.current {
                     Text(Format.memory(memory.used)).fontWeight(.semibold)
@@ -109,7 +109,7 @@ struct OverviewSection: View {
             facts.append(Fact(value: Format.storage(disk.free), label: "free"))
         }
         if let battery = monitors.battery.current {
-            let label = battery.timeRemaining.map { Format.duration($0) + (battery.isCharging ? " to full" : " left") }
+            let label = battery.isCharging ? "charging" : battery.timeRemaining.map { Format.duration($0) + " left" }
             facts.append(Fact(value: Format.percent(battery.chargePercent), label: label ?? "battery"))
         }
         return facts

@@ -21,4 +21,5 @@ struct SensorReadings {
     var gpuTemperature: Double?
     /// Watts for the whole Mac.
     var systemPower: Double?
+    var batteryTemperature: Double?
 }

@@ -53,9 +53,8 @@ final class ScreenTests: XCTestCase {
         let monitors = MonitorCoordinator()
         monitors.startAll()
         try await Task.sleep(for: .seconds(25))
-        for section in PanelSection.allCases {
-            try draw("Live \(section.rawValue)", monitors) { $0.section = section }
-        }
+        await monitors.network.countOpenConnections()
+        XCTAssertGreaterThan(monitors.network.openConnections ?? 0, 0)
         var report = ""
         let readings: [Any?] = [
             monitors.cpu.current, monitors.gpu.current, monitors.gpu.sensors, monitors.memory.current, monitors.network.current,
@@ -64,6 +63,9 @@ final class ScreenTests: XCTestCase {
         ]
         for reading in readings { dump(reading, to: &report) }
         try report.write(toFile: XCTUnwrap(environment["SHOTS"]) + "/live.txt", atomically: true, encoding: .utf8)
+        for section in PanelSection.allCases {
+            try draw("Live \(section.rawValue)", monitors) { $0.section = section }
+        }
         monitors.stopAll()
     }
 
