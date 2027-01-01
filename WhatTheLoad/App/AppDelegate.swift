@@ -111,7 +111,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         } else {
             panel.isVisible = true
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            popover.contentViewController?.view.window?.makeKey()
+            let window = popover.contentViewController?.view.window
+            window?.makeKey()
+            // The first graph would start with a focus ring. Tab still goes to it.
+            DispatchQueue.main.async { window?.makeFirstResponder(nil) }
         }
     }
 
